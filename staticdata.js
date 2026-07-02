@@ -34,8 +34,9 @@ const PetalTypes = {
     stinger: { id: "stinger", label: "Stinger", dmg: 100, maxHp: 5, reload: 5, radius: .55, multi: [1, 1, 1, 1, 1, 3, 5, 5, 6], clumps: true, splitMultiDamage: true, },
     sand: { id: "sand", label: "Sand", dmg: 5, maxHp: 1.25, reload: 1.5, radius: .5, multi: [4, 4, 4, 4, 4, 4, 4, 4, 4], clumps: true, splitMultiDamage: false, },
     poo: { id: "poo", label: "Poo", dmg: 1, maxHp: 8, reload: 4.0, aggroRangeMult: 0.10, unstackable: true },
-    lentil: { id: "lentil", label: "Lentil", dmg: 12, maxHp: 15, reload: 4.0, petalAttractBonus: 0.007, radius: .45 },
-    wing: { id: "wing", label: "Wing", dmg: 20, maxHp: 10, reload: 2.5 },
+    lentil: { id: "lentil", label: "Lentil", dmg: 12, maxHp: 15, reload: 2.0, petalAttractBonus: 0.017, radius: .95 },
+    wing: { id: "wing", label: "Wing", dmg: 20, maxHp: 10, reload: 1.75, radius: 1.2 },
+    powder: { id: "powder", label: "Powder", dmg: 5, maxHp: 10, reload: 2.0, playerSpeedBase: 0.5, playerSpeedGrowth: 1.1 },
     faster: {
         id: "faster",
         label: "Faster",
@@ -185,6 +186,16 @@ const PetalTypes = {
         deathSummonFaction: "owner",
         deathSummonBehavior: "hostile"
     },
+    orange: {
+        id: "orange",
+        label: "Oranges",
+        dmg: 8,
+        maxHp: 20/3,
+        reload: 0.5,
+        multi: [3, 3, 3, 3, 3, 3, 3, 3, 3],
+        clumps: true,
+        splitMultiDamage: true,
+    },
     bubble: {
         id: "bubble",
         label: "Bubble",
@@ -254,6 +265,7 @@ const PetalTypes = {
         reload: 0.05,
         maxHpBonus: 1000,
         playerSpeed: 5,
+        speedIncrease: .5
     }
 };
 
@@ -717,7 +729,7 @@ const MobTypes = {
         aggroType: "shootMissile",
         idleType: "wander",
         aggroRange: 200,
-        drops: ["missile", "hornetEgg", "antennae"],
+        drops: ["missile", "orange", "antennae"],
         mass: 0.5,
     },
     jellyfish: {
@@ -919,7 +931,7 @@ const MobTypes = {
         maxHp: 50,
         speed: 220,
         behavior: "hostile",
-        aggroType: "chase",
+        aggroType: "chaseHealing",
         idleType: "spin",
         aggroRange: 250,
         mass: 0.5,
@@ -951,7 +963,20 @@ const MobTypes = {
         idleType: "wanderSine",
         aggroRange: 250,
         mass: 0.05,
-        drops: ["rice", "rose", "poo"]
+        drops: ["wing", "rice", "poo"]
+    },
+    moth: {
+        id: "moth",
+        label: "Moth",
+        radius: 8.75,
+        dmg: 2,
+        maxHp: 6.5,
+        speed: 230,
+        behavior: "neutral",
+        aggroType: "fleeSine",
+        idleType: "wanderSine",
+        mass: 0.05,
+        drops: ["wing", "sand"]
     },
     silverfish: {
         id: "silverfish",
@@ -967,19 +992,32 @@ const MobTypes = {
         mass: 0.08,
         drops: ["rice", "rock"]
     },
+    roach: {
+        id: "roach",
+        label: "Roach",
+        radius: 18.5,
+        dmg: 20,
+        maxHp: 50,
+        speed: 100,
+        behavior: "neutral",
+        aggroType: "hpChase",
+        idleType: "wander",
+        mass: 0.08,
+        drops: ["rice", "rock"]
+    },
     mosquito: {
         id: "mosquito",
         label: "Mosquito",
         radius: 10,
         dmg: 5,
         maxHp: 5,
-        speed: 230,
+        speed: 500,
         behavior: "hostile",
-        aggroType: "chaseSine",
+        aggroType: "chase",
         idleType: "wanderSine",
         aggroRange: 250,
         mass: 0.05,
-        drops: ["faster"]
+        drops: ["wing"]
     },
     spider: {
         id: "spider",
@@ -1015,6 +1053,27 @@ const MobTypes = {
         dmg: 2,
         maxHp: 100,
         speed: 300,
+        behavior: "hostile",
+        aggroType: "chase",
+        idleType: "wanderSine",
+        aggroRange: 230,
+        mass: 0.35,
+        drops: ["rice", "rose"],
+
+        // Rope-link body config.
+        ropeBody: true,
+        bodySegments: 14,
+        bodySegmentRadiusMult: 0.82,
+        bodySegmentSpacingMult: 1.15,
+        bodyFollowSharpness: 16
+    },
+    worm: {
+        id: "worm",
+        label: "Worm",
+        radius: 7,
+        dmg: 10,
+        maxHp: 120,
+        speed: 220,
         behavior: "hostile",
         aggroType: "chase",
         idleType: "wanderSine",
