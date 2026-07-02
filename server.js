@@ -4723,35 +4723,47 @@ function buildSharedSnapshotData() {
         life: o.life
     }));
 
+    // players/mobs/mobObjects are IDENTICAL for every viewer this tick — only
+    // pickups differ (per-player filtering). Previously the entire snapshot
+    // (including the full players/mobs/mobObjects payload) was rebuilt with
+    // JSON.stringify() once PER CONNECTED PLAYER, so cost scaled as
+    // O(playerCount x stateSize) — effectively quadratic as the game fills up,
+    // since stateSize itself grows with player count. Serializing the shared,
+    // viewer-independent chunks exactly once per tick and only re-serializing
+    // the small per-viewer pickups list turns that into O(stateSize + playerCount x pickupsSize).
+    const worldJSON = worldJSONCache ?? (worldJSONCache = JSON.stringify(WORLD));
+    const playersJSON = JSON.stringify(ps);
+    const mobsJSON = JSON.stringify(ms);
+    const mobObjectsJSON = JSON.stringify(os);
+
     return {
         now: Date.now(),
-        world: WORLD,
-        players: ps,
-        mobs: ms,
-        pickupsMapped: pm,
-        mobObjects: os
+        worldJSON,
+        playersJSON,
+        mobsJSON,
+        mobObjectsJSON,
+        pickupsMapped: pm
     };
 }
 
-// Builds the final per-viewer snapshot from the shared per-tick data. The
-// only viewer-specific work left is filtering pickups down to the ones this
-// player is allowed to see (their own private drops, plus public ones) and
-// stripping the internal ownerPlayerId field back out so the wire format is
-// unchanged.
+let worldJSONCache = null;
+
+// Builds the final per-viewer snapshot wire message from the shared per-tick
+// data. The only viewer-specific work left is filtering pickups down to the
+// ones this player is allowed to see (their own private drops, plus public
+// ones). Returns a ready-to-send JSON string directly, reusing the
+// pre-serialized shared chunks instead of re-stringifying the full game
+// state for every connected player.
 function makeSnapshot(viewer, shared) {
     const ks = shared.pickupsMapped
         .filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
         .map(({ ownerPlayerId, ...rest }) => rest);
 
-    return {
-        t: "state",
-        now: shared.now,
-        world: shared.world,
-        players: shared.players,
-        mobs: shared.mobs,
-        pickups: ks,
-        mobObjects: shared.mobObjects
-    };
+    return (
+        `{"t":"state","now":${shared.now},"world":${shared.worldJSON}` +
+        `,"players":${shared.playersJSON},"mobs":${shared.mobsJSON}` +
+        `,"pickups":${JSON.stringify(ks)},"mobObjects":${shared.mobObjectsJSON}}`
+    );
 }
 
 function broadcast(obj) {
@@ -5743,10 +5755,13 @@ function tick() {
             }
 
             // petal ↔ mob
+            // getMobHitParts(mob) only depends on the mob, not the player, so it's
+            // computed once per mob per tick instead of once per (mob, player) pair.
+            // This used to allocate a fresh array/objects on every player iteration.
+            const parts = getMobHitParts(mob);
+
             for (const player of plArr) {
                 if (!player || player.hp <= 0) continue;
-
-                const parts = getMobHitParts(mob);
 
                 let couldTouchPetal = false;
 
@@ -6106,7 +6121,7 @@ function tick() {
             const player = players.get(playerId);
             if (!player || ws.readyState !== WebSocket.OPEN) continue;
 
-            ws.send(JSON.stringify(makeSnapshot(player, shared)));
+            ws.send(makeSnapshot(player, shared));
         }
     }
 }
