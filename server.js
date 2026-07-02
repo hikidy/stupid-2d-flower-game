@@ -21,7 +21,7 @@ const SNAPSHOT_EVERY_TICKS = Math.max(1, Math.round(TICK_RATE / SNAPSHOT_RATE));
 const PLAYER = {
     radius: 15,
     maxHp: 250,
-    speed: 2200,
+    speed: 220,
     bodyDmg: 20
 };
 
@@ -33,7 +33,7 @@ const LEVELING = {
     levelsPerSlot: 5,
 
     maxHpBase: 250,
-    maxHpGrowth: 1.02,
+    maxHpGrowth: 1.0275,
 
     bodyDmgBase: 20,
     bodyDmgGrowth: 1.02,
@@ -345,26 +345,12 @@ const PETAL_FOLLOW = {
 
 const PETAL_DROP = {
     lifetime: 3,
-
-    // How far the petal glides when dropped.
     driftTime: 0.32,
-
-    // How much of its current movement it keeps.
     inheritVelocity: 0.22,
-
-    // Extra push away from the player.
     outwardImpulse: 85,
-
-    // Forward speed for missile petals after they are dropped.
     missileSpeed: 400,
-
-    // How long missile petals fly before despawning and reloading.
     missileLifetime: 5,
-
-    // Tiny sideways wobble so multi petals don't stack perfectly.
     sideImpulse: 28,
-
-    // Softer than normal orbit following.
     stiffness: 190,
     damping: 18
 };
@@ -563,7 +549,7 @@ function getVirtualPetalPos(player, virtualIndex, totalVirtual, type = null, ext
         const isExtended = extended || player?.petalRadius > PETAL_EXTEND.baseRadius + 0.1;
 
         if (isExtended) {
-            extraDistance = Math.sin(t) * 16 + 72;
+            extraDistance = 100;
             flapOffset = Math.sin(t * 2.4) * 14;
         } else {
             extraDistance = 60;
@@ -1283,7 +1269,7 @@ function chooseMobType(zone) {
 }
 
 try {
-    currentMapData = loadMap("maps/mannaMap.tmj");
+    currentMapData = loadMap("maps/sewersMaze.tmj");
     const zones = parseMobSpawnZones(currentMapData);
     mobSpawnZones.push(...zones);
     console.log("Loaded map with", zones.length, "spawn zones");
@@ -1615,6 +1601,27 @@ function getPlayerPetalSpeedMultiplier(player) {
     return Math.max(0.1, 1 + bonus);
 }
 
+function getPlayerMovementSpeedMultiplier(player) {
+    if (!player || !Array.isArray(player.petals)) return 1;
+
+    let bonus = 0;
+
+    for (const petal of player.petals) {
+        if (!petal) continue;
+
+        const type = PetalTypes[petal.typeId];
+        if (!type) continue;
+
+        const base = type.playerSpeedBase ?? 0;
+        const growth = type.playerSpeedGrowth ?? 1;
+
+        // Exponential formula: base * growth^rarity
+        bonus += base * Math.pow(growth, clampPetalRarity(petal.rarity ?? 0));
+    }
+
+    return Math.max(0.1, 1 + bonus);
+}
+
 function getPlayerMaxHpBonus(player) {
     if (!player || !Array.isArray(player.petals)) return 0;
 
@@ -1725,8 +1732,9 @@ function buildPlayerPetalCollisionCache(player) {
 }
 
 class PlayerState {
-    constructor(id) {
+    constructor(id, name = "") {
         this.id = id;
+        this.name = cleanPlayerName(name, id);
 
         const sp = getRandomSpawnPoint();
         this.x = sp.x;
@@ -1738,7 +1746,7 @@ class PlayerState {
 
         this.faction = FACTION.PLAYER;
 
-        this.level = 0;
+        this.level = 100;
         this.exp = 0;
         this.expToNext = getExpRequiredForNextLevel(this.level);
 
@@ -1773,8 +1781,8 @@ class PlayerState {
         this.inv = [];
 
         // initial loadout random for now
-        this.petals = Array.from({ length: this.slotCount }, () => new Petal("basic", 0));
-        this.secondaryPetals = Array.from({ length: this.slotCount }, () => new Petal("basic", 0));
+        this.petals = Array.from({ length: this.slotCount }, () => new Petal("basic", 5));
+        this.secondaryPetals = Array.from({ length: this.slotCount }, () => new Petal("basic", 5));
 
         // inventory stores TYPE IDs (strings)
         this.inv = [];
@@ -2003,8 +2011,10 @@ class PlayerState {
 
         this.syncLevelStats();
         this.refreshPetalStackDisabledCache();
+        
 
-        const speed = this.godMode ? PLAYER.speed * 10 : PLAYER.speed;
+        let speed = this.godMode ? PLAYER.speed * 10 : PLAYER.speed;
+        speed *= getPlayerMovementSpeedMultiplier(this);
 
         // Mouse movement only takes over if no WASD key is being held.
         // So WASD still works and can override mouse movement instantly.
@@ -2298,12 +2308,19 @@ class PlayerState {
 
             let flapOffset = 0;
             if (petal.typeId === "wing" && this.input.extend) {
-                flapOffset = 10 + 5 * Math.sin(this.time * 10 + i);
+                const extendBonus = 50 + Math.sin(performance.now() * .0025) * 50;
+                const a = petalAngle;
+                body.x = this.x + Math.cos(a) * (this.petalRadius + extendBonus);
+                body.y = this.y + Math.sin(a) * (this.petalRadius + extendBonus);
+                body.vx = this.petalSim[slotIndex].vx ?? 0;
+                body.vy = this.petalSim[slotIndex].vy ?? 0;
+                body.angle = a;
+                continue;
             }
 
             if (amount === 1) {
-                body.x = pos.x - Math.sin(petalAngle) * flapOffset;
-                body.y = pos.y + Math.cos(petalAngle) * flapOffset;
+                body.x = pos.x;
+                body.y = pos.y;
                 body.vx = this.petalSim[slotIndex].vx ?? 0;
                 body.vy = this.petalSim[slotIndex].vy ?? 0;
                 body.angle = petalAngle;
@@ -2336,7 +2353,7 @@ class PlayerState {
         forEachMobNearPetal(tx, ty, maxQueryRange, (mob) => {
             if (!mob || mob.hp <= 0) return;
 
-            const mobRangeBonus = mob.radius * (1.8 + lentilBonus * 10);
+            const mobRangeBonus = mob.radius + (1.8 + lentilBonus * 10);
             const attractRange = 95 + mobRangeBonus;
 
             const dx = mob.x - tx;
@@ -3014,6 +3031,29 @@ AggroTypes.chase = (mob, dt, target) => {
     setMobDesiredMove(mob, angle, mob.speed);
 };
 
+AggroTypes.chaseHealing = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+
+    const angle = Math.atan2(dy, dx);
+    setMobDesiredMove(mob, angle, mob.speed);
+
+    mob.hp = Math.min(
+        mob.maxHp,
+        mob.hp + mob.maxHp * (0.02 / 3) * dt
+    );
+};
+
+AggroTypes.hpChase = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+
+    const mobRatio = mob.hp / mob.maxHp * 20;
+
+    const angle = Math.atan2(dy, dx);
+    setMobDesiredMove(mob, angle, mob.speed * mobRatio);
+};
+
 AggroTypes.chaseRapidClose = (mob, dt, target) => {
     const dx = target.x - mob.x;
     const dy = target.y - mob.y;
@@ -3044,6 +3084,22 @@ AggroTypes.chaseSine = (mob, dt, target) => {
     const wobble = Math.sin(mob._waveT * freqHz * Math.PI * 2) * ampRad;
 
     setMobDesiredMove(mob, baseAngle + wobble, mob.speed);
+};
+
+AggroTypes.fleeSine = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+
+    const baseAngle = Math.atan2(dy, dx);
+
+    mob._waveT = (mob._waveT ?? 0) + dt;
+
+    const freqHz = mob.waveFreq ?? 1.8;
+    const ampRad = mob.waveAmp ?? 0.35;
+
+    const wobble = Math.sin(mob._waveT * freqHz * Math.PI * 2) * ampRad;
+
+    setMobDesiredMove(mob, -baseAngle + wobble, mob.speed);
 };
 
 AggroTypes.shootMissile = (mob, dt, target) => {
@@ -3516,12 +3572,9 @@ class MobState {
         this.wanderT = randf(this.wanderTMin, this.wanderTMax);
         this.wanderDir = randf(0, Math.PI * 2);
 
-        // garbage mobs get their own random faction; other mobs use type's faction
-        if (type.id === "garbage") {
-            this.faction = nextGarbageFaction++;
-        } else {
-            this.faction = type.faction ?? FACTION.NEUTRAL;
-        }
+
+        this.faction = type.faction ?? FACTION.NEUTRAL;
+
         this.enemyScanCd = randf(0, 0.35); // desync scanning
         this.spawnFlyCd = randf(0, 1.0); // spawn flies periodically
 
@@ -3566,9 +3619,14 @@ class MobState {
     update(dt, playersArr, playersById, factionGrid) {
         // garbage spawns flies periodically
         if (this.type === "garbage") {
+            if (this.flyCount === undefined) this.flyCount = 0;
+
             this.spawnFlyCd -= dt;
             if (this.spawnFlyCd <= 0) {
-                spawnFlyFromGarbage(this.x, this.y, this.faction, this.rarity);
+                if (this.flyCount < 3) {
+                    spawnFlyFromGarbage(this.x, this.y, this.faction, this.rarity, this);
+                    this.flyCount++;
+                }
                 this.spawnFlyCd = randf(0.5, 1.5);
             }
         }
@@ -4027,12 +4085,22 @@ function cleanChatText(value) {
         .slice(0, CHAT.maxLen);
 }
 
+function cleanPlayerName(value, fallbackId) {
+    const clean = String(value ?? "")
+        .replace(/[\r\n\t]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 20);
+
+    return clean || `Player ${fallbackId ?? ""}`.trim();
+}
+
 function addChatMessage(player, text) {
     const msg = {
         t: "chat",
         id: nextChatId++,
         playerId: player.id,
-        name: `Player ${player.id}`,
+        name: player.name || cleanPlayerName(null, player.id),
         text,
         time: Date.now()
     };
@@ -4503,10 +4571,13 @@ function handlePickups(dt) {
 }
 
 // -------------------- Networking --------------------
-function makeSnapshot(viewer) {
+// Parts of the snapshot that are identical for every viewer. Computed once per
+// snapshot tick instead of once per connected player (previously this whole
+// block was redone from scratch inside makeSnapshot() for every recipient).
+function buildSharedSnapshotData() {
     // copy arrays quickly
     const ps = playersArr.map(p => ({
-        id: p.id, x: p.x, y: p.y, radius: p.radius, lookAngle: Math.atan2(Number.isFinite(p.input?.mouseY) ? p.input.mouseY - p.y : 0, Number.isFinite(p.input?.mouseX) ? p.input.mouseX - p.x : 1), hp: p.hp, maxHp: p.maxHp, level: p.level, exp: p.exp, expToNext: p.expToNext, slotCount: p.slotCount, bodyDmg: p.bodyDmg, angleBase: p.angleBase, petalRadius: p.petalRadius, hasAntennae: playerHasActivePetalType(p, "antennae"), antennaeRarity: getActivePetalTypeRarity(p, "antennae"), petals: p.petals.map((petal, i) => {
+        id: p.id, name: p.name, x: p.x, y: p.y, radius: p.radius, lookAngle: Math.atan2(Number.isFinite(p.input?.mouseY) ? p.input.mouseY - p.y : 0, Number.isFinite(p.input?.mouseX) ? p.input.mouseX - p.x : 1), hp: p.hp, maxHp: p.maxHp, level: p.level, exp: p.exp, expToNext: p.expToNext, slotCount: p.slotCount, bodyDmg: p.bodyDmg, angleBase: p.angleBase, petalRadius: p.petalRadius, hasAntennae: playerHasActivePetalType(p, "antennae"), antennaeRarity: getActivePetalTypeRarity(p, "antennae"), petals: p.petals.map((petal, i) => {
             const type = PetalTypes[petal.typeId]; const disabledByStack = p.isSlotStackDisabledFast?.(i) ?? isPetalSlotStackDisabled(p, i); petal.disabledByStack = disabledByStack; const noPetalBody = !!type?.noPetalBody;
 
             const pos = p.petalSim?.[i] ?? { x: p.x, y: p.y };
@@ -4617,21 +4688,23 @@ function makeSnapshot(viewer) {
 
     const ms = mobsArr;
 
-    const ks = pickups
-        .filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
-        .map(k => {
-            const type = PetalTypes[k.typeId];
+    // Pickups are mapped once here (identical fields for every viewer); only
+    // the ownerPlayerId is kept around so each viewer can cheaply filter
+    // their own visible subset without re-mapping every field per player.
+    const pm = pickups.map(k => {
+        const type = PetalTypes[k.typeId];
 
-            return {
-                id: k.id,
-                typeId: k.typeId,
-                label: type?.label ?? k.typeId,
-                rarity: k.rarity,
-                x: k.x,
-                y: k.y,
-                life: k.life
-            };
-        });
+        return {
+            id: k.id,
+            typeId: k.typeId,
+            label: type?.label ?? k.typeId,
+            rarity: k.rarity,
+            x: k.x,
+            y: k.y,
+            life: k.life,
+            ownerPlayerId: k.ownerPlayerId
+        };
+    });
 
     const os = mobObjects.map(o => ({
         id: o.id,
@@ -4651,13 +4724,33 @@ function makeSnapshot(viewer) {
     }));
 
     return {
-        t: "state",
         now: Date.now(),
         world: WORLD,
         players: ps,
         mobs: ms,
-        pickups: ks,
+        pickupsMapped: pm,
         mobObjects: os
+    };
+}
+
+// Builds the final per-viewer snapshot from the shared per-tick data. The
+// only viewer-specific work left is filtering pickups down to the ones this
+// player is allowed to see (their own private drops, plus public ones) and
+// stripping the internal ownerPlayerId field back out so the wire format is
+// unchanged.
+function makeSnapshot(viewer, shared) {
+    const ks = shared.pickupsMapped
+        .filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
+        .map(({ ownerPlayerId, ...rest }) => rest);
+
+    return {
+        t: "state",
+        now: shared.now,
+        world: shared.world,
+        players: shared.players,
+        mobs: shared.mobs,
+        pickups: ks,
+        mobObjects: shared.mobObjects
     };
 }
 
@@ -6007,11 +6100,13 @@ function tick() {
     tickCount++;
 
     if (tickCount % SNAPSHOT_EVERY_TICKS === 0) {
+        const shared = buildSharedSnapshotData();
+
         for (const [ws, playerId] of sockets.entries()) {
             const player = players.get(playerId);
             if (!player || ws.readyState !== WebSocket.OPEN) continue;
 
-            ws.send(JSON.stringify(makeSnapshot(player)));
+            ws.send(JSON.stringify(makeSnapshot(player, shared)));
         }
     }
 }
@@ -6046,44 +6141,6 @@ const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
 
 wss.on("connection", (ws) => {
-    const id = nextPlayerId++;
-    const player = new PlayerState(id);
-
-    players.set(id, player);
-    sockets.set(ws, id);
-
-    // send initial handshake plus any map info client might need
-    const hello = { t: "hello", id };
-    if (currentMapData) {
-        hello.map = {
-            width: currentMapData.width,
-            height: currentMapData.height,
-            tilewidth: currentMapData.tilewidth,
-            tileheight: currentMapData.tileheight,
-            biome: currentMapData.biome || "garden"
-        };
-    }
-    if (spawnObjects.length > 0) {
-        // send only polygons/offsets so client can visualize spawn area if desired
-        hello.spawn = spawnObjects.map(o => ({ polygon: o.polygon, x: o.offsetX, y: o.offsetY }));
-    }
-    if (wallTiles) {
-        // send minimal wall grid data for client rendering & potential pathing
-        hello.walls = {
-            width: wallTiles.width,
-            height: wallTiles.height,
-            tilewidth: wallTiles.tilewidth,
-            tileheight: wallTiles.tileheight,
-            data: wallTiles.data
-        };
-    }
-    ws.send(JSON.stringify(hello));
-
-    ws.send(JSON.stringify({
-        t: "chat_history",
-        messages: chatHistory
-    }));
-
     ws.on("message", (buf) => {
         let msg;
         try {
@@ -6093,7 +6150,49 @@ wss.on("connection", (ws) => {
         }
 
         const pid = sockets.get(ws);
-        const p = pid ? players.get(pid) : null;
+        let p = pid ? players.get(pid) : null;
+
+        if (msg.t === "join") {
+            if (!p) {
+                const id = nextPlayerId++;
+                p = new PlayerState(id, msg.username);
+                players.set(id, p);
+                sockets.set(ws, id);
+            } else {
+                p.name = cleanPlayerName(msg.username, p.id);
+            }
+
+            const hello = { t: "hello", id: p.id, name: p.name };
+            if (currentMapData) {
+                hello.map = {
+                    width: currentMapData.width,
+                    height: currentMapData.height,
+                    tilewidth: currentMapData.tilewidth,
+                    tileheight: currentMapData.tileheight,
+                    biome: currentMapData.biome || "garden"
+                };
+            }
+            if (spawnObjects.length > 0) {
+                hello.spawn = spawnObjects.map(o => ({ polygon: o.polygon, x: o.offsetX, y: o.offsetY }));
+            }
+            if (wallTiles) {
+                hello.walls = {
+                    width: wallTiles.width,
+                    height: wallTiles.height,
+                    tilewidth: wallTiles.tilewidth,
+                    tileheight: wallTiles.tileheight,
+                    data: wallTiles.data
+                };
+            }
+
+            ws.send(JSON.stringify(hello));
+            ws.send(JSON.stringify({
+                t: "chat_history",
+                messages: chatHistory
+            }));
+            return;
+        }
+
         if (!p) return;
 
         if (msg.t === "chat_send") {
