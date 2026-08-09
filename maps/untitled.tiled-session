@@ -1,0 +1,65 @@
+{
+    "Map/SizeTest": {
+        "height": 4300,
+        "width": 2
+    },
+    "activeFile": "beehive.tmj",
+    "expandedProjectPaths": [
+        "."
+    ],
+    "fileStates": {
+        "C:/Users/Edgar K/Documents/petell.tsx": {
+            "scaleInDock": 1
+        },
+        "Petwll.tsx": {
+            "dynamicWrapping": false,
+            "scaleInDock": 0.25,
+            "scaleInEditor": 1
+        },
+        "beehive.tmj": {
+            "scale": 0.066203125,
+            "selectedLayer": 1,
+            "viewCenter": {
+                "x": 6457.399103139013,
+                "y": 6366.768940287939
+            }
+        },
+        "petell.tsx": {
+            "dynamicWrapping": true,
+            "scaleInDock": 1,
+            "scaleInEditor": 1
+        },
+        "untitled.tmj": {
+            "scale": 0.125,
+            "selectedLayer": 2,
+            "viewCenter": {
+                "x": 6400,
+                "y": 6392
+            }
+        }
+    },
+    "last.imagePath": "C:/Users/Edgar K/Downloads",
+    "map.height": 50,
+    "map.lastUsedFormat": "json",
+    "map.tileHeight": 256,
+    "map.tileWidth": 256,
+    "map.width": 50,
+    "openFiles": [
+        "untitled.tmj",
+        "Petwll.tsx",
+        "beehive.tmj"
+    ],
+    "project": "untitled.tiled-project",
+    "recentFiles": [
+        "untitled.tmj",
+        "Petwll.tsx",
+        "beehive.tmj",
+        "petell.tsx"
+    ],
+    "tileset.lastUsedFormat": "tsx",
+    "tileset.tileSize": {
+        "height": 32,
+        "width": 32
+    },
+    "tileset.type": 1
+}
