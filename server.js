@@ -5,7 +5,7 @@ const http = require("http");
 const WebSocket = require("ws");
 const fs = require("fs");
 const path = require("path");
-const { PETAL, PETAL_RARITY, PETAL_RARITY_SCALE, PetalTypes, MOB, FACTION, sizeScaling, hpScaling, MobTypes, MobObjectTypes } = require("./staticdata");
+const { PETAL, PETAL_RARITY, PETAL_RARITY_SCALE, PetalTypes, MOB, FACTION, sizeScaling, hpScaling, MobTypes, MobObjectTypes, TALENT_CONFIG } = require("./staticdata");
 
 const PORT = process.env.PORT || 3000;
 
@@ -117,16 +117,22 @@ function getPlayerBodyDmgForLevel(level) {
     return LEVELING.bodyDmgBase * Math.pow(LEVELING.bodyDmgGrowth, level);
 }
 
-function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time = 0, ownerPlayer = null) {
-    const amount = resolvePetalMultiCount(type, rarity);
-    const clumps = resolvePetalClumps(type, rarity);
+function getPlayerPetalPickupRadiusBonus(player) {
+    const rarity = getActivePetalTypeRarity(player, "magnet");
+    if (rarity == null) return 0;
 
-    // Default petal: still a multi petal, just one body.
+    // R0 = +20, then each rarity scales by 1.5x.
+    return 20 * Math.pow(1.5, rarity);
+}
+
+function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time = 0, ownerPlayer = null) {
+    const amount = resolvePetalMultiCount(type, rarity, ownerPlayer);
+    const clumps = resolvePetalClumps(type, rarity, ownerPlayer);
+
     if (amount === 1) {
         let x = cx;
         let y = cy;
 
-        // Apply wing flapping when extended
         if (type?.id === "wing" && ownerPlayer) {
             const t = performance.now() / 250;
             const isExtended = ownerPlayer.petalRadius > PETAL_EXTEND.baseRadius + 0.1;
@@ -138,36 +144,35 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
             }
         }
 
-        return [{
-            x,
-            y,
-            index: 0,
-            angle
-        }];
+        return [{ x, y, index: 0, angle }];
     }
 
     const out = [];
     const r = getPetalRadius(type, rarity);
 
-    // Spread multi, like light:
-    // each subpetal gets its own virtual orbit slot.
     if (!clumps && ownerPlayer) {
+        const moonRock = getMoonRockOrbitCenter(ownerPlayer);
+        const hasMoonRock = moonRock.slot >= 0;
+
+        const orbitCenter = hasMoonRock
+            ? moonRock
+            : { x: ownerPlayer.x, y: ownerPlayer.y };
+
+        const orbitRadius = hasMoonRock
+            ? moonRock.radius + ownerPlayer.petalRadius
+            : ownerPlayer.petalRadius;
+
         const { layout, total } = getPetalOrbitLayout(ownerPlayer);
         const info = layout[slotIndex];
 
         if (!info) {
-            return [{
-                x: cx,
-                y: cy,
-                index: 0,
-                angle
-            }];
+            return [{ x: cx, y: cy, index: 0, angle }];
         }
 
         for (let i = 0; i < amount; i++) {
             const virtualIndex = info.start + i;
             const isExtended = ownerPlayer.petalRadius > PETAL_EXTEND.baseRadius + 0.1;
-            const p = getVirtualPetalPos(ownerPlayer, virtualIndex, total, type, isExtended);
+            const p = getVirtualPetalPos(ownerPlayer, virtualIndex, total, type, isExtended, orbitCenter, orbitRadius);
             const wobble = getMultiPetalWobble(slotIndex, i, time, r);
 
             out.push({
@@ -181,8 +186,6 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
         return out;
     }
 
-    // Clumped multi:
-    // all subpetals orbit around the parent slot.
     const spacing = r * 1.75;
     const baseAngle = angle + time * 0.8 + slotIndex * 0.37;
 
@@ -204,9 +207,9 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
 function syncPetalBodies(player, slotIndex, petal, type) {
     if (!player || !petal || !type) return [];
 
-    syncPetalMultiState(petal);
+    syncPetalMultiState(petal, player);
 
-    const amount = resolvePetalMultiCount(type, petal.rarity);
+    const amount = resolvePetalMultiCount(type, petal.rarity, player);
 
     if (!Array.isArray(petal.multiBodies)) {
         petal.multiBodies = [];
@@ -312,7 +315,7 @@ const PICKUP_LIFETIME = 15; // seconds
 // range (in world pixels) within which mobs are considered "active" for
 // updates.  Mobs outside this distance from every player are left sleeping
 // to save CPU.  This value is squared once and used where appropriate.
-const MOB_UPDATE_RANGE = 1000;
+const MOB_UPDATE_RANGE = 1700;
 const MOB_UPDATE_RANGE2 = MOB_UPDATE_RANGE * MOB_UPDATE_RANGE;
 const SUMMON_HARD_LEASH_RANGE = MOB_UPDATE_RANGE * 0.82;
 const SUMMON_SOFT_LEASH_RANGE = MOB_UPDATE_RANGE * 0.65;
@@ -388,6 +391,12 @@ const PETAL_WOBBLE = {
     freq2Max: 5.0
 };
 
+const MOON_ROCK_FOLLOW = {
+    stiffness: 28,
+    damping: 12,
+    maxSpeed: 110, // keep below player speed if you want it outrunnable
+};
+
 let nextGarbageFaction = FACTION.GARBAGE_BASE;
 
 function isFriendlyFaction(a, b) {
@@ -459,35 +468,40 @@ function rollDropRarityFromMob(mobRarity) {
 
 // Petal type definitions are loaded from staticdata.js
 
-function resolvePetalMultiCount(type, rarity) {
+function resolvePetalMultiCount(type, rarity, ownerPlayer) {
     const r = clampPetalRarity(rarity);
     const multi = type?.multi;
 
+    let baseCount = 1;
+
     // Exact per-rarity amount.
     if (Array.isArray(multi)) {
-        return clamp(
-            (multi[r] ?? multi[multi.length - 1] ?? 1) | 0,
-            1,
-            32
-        );
+        baseCount = ((multi[r] ?? multi[multi.length - 1] ?? 1) | 0);
+    } else if (Number.isFinite(multi)) {
+        baseCount = (multi | 0);
+    } else {
+        baseCount = 1;
     }
 
-    // Fixed amount.
-    if (Number.isFinite(multi)) {
-        return clamp(multi | 0, 1, 32);
+    // Apply duplicator talent (additive for rarities, -1 flag handled elsewhere)
+    try {
+        const rank = ownerPlayer?.talents?.duplicator ?? 0;
+        const index = rank > 0 ? rank - 1 : -1;
+        const inc = Number.isFinite(index) && index >= 0 ? (TALENT_CONFIG.duplicatorMultiIncrease?.[index] ?? 0) : 0;
+        if (inc > 0) baseCount += inc;
+    } catch (e) {
+        // ignore
     }
 
-    // Every petal is still internally a multi petal.
-    // It just has one body by default.
-    return 1;
+    return clamp(baseCount | 0, 1, 32);
 }
 
-function resolvePetalClumps(type, rarity) {
-    return !!type?.clumps && resolvePetalMultiCount(type, rarity) > 1;
+function resolvePetalClumps(type, rarity, ownerPlayer) {
+    return !!type?.clumps && resolvePetalMultiCount(type, rarity, ownerPlayer) > 1;
 }
 
 function getPetalMultiDamage(petal, type) {
-    const count = Math.max(1, resolvePetalMultiCount(type, petal.rarity));
+    const count = Math.max(1, resolvePetalMultiCount(type, petal.rarity, petal?._ownerPlayer));
 
     if (type?.splitMultiDamage) {
         return petal.dmg / count;
@@ -503,20 +517,38 @@ function getPetalSlotAmount(player, slotIndex) {
     const type = PetalTypes[petal.typeId];
     if (!type || type.noPetalBody) return 0;
 
-    const amount = resolvePetalMultiCount(type, petal.rarity);
+    let amount = resolvePetalMultiCount(type, petal.rarity, player);
+
+    // Special duplicator highest-rarity behavior: duplicate first equipped slot
+    try {
+        const dupRank = player?.talents?.duplicator ?? 0;
+        const dupIndex = dupRank > 0 ? dupRank - 1 : -1;
+        const dupFlag = Number.isFinite(dupIndex) && dupIndex >= 0
+            ? (TALENT_CONFIG.duplicatorMultiIncrease?.[dupIndex] ?? 0)
+            : 0;
+        if (dupFlag === -1 && slotIndex === 0) {
+            amount = amount * 2;
+        }
+    } catch (e) {}
 
     // Clumped multis occupy one orbit slot.
     // Spread multis occupy one slot per subpetal.
-    return resolvePetalClumps(type, petal.rarity) ? 1 : amount;
+    return resolvePetalClumps(type, petal.rarity, player) ? 1 : amount;
 }
 
 function getPetalOrbitLayout(player) {
     const layout = [];
     let total = 0;
+    const moonRockSlot = getActiveMoonRockSlotIndex(player);
 
     for (let slotIndex = 0; slotIndex < player.petals.length; slotIndex++) {
         const petal = player.petals[slotIndex];
         const disabled = petal && isPetalSlotStackDisabled(player, slotIndex);
+
+        if (slotIndex === moonRockSlot) {
+            layout[slotIndex] = { start: total, amount: 0 };
+            continue;
+        }
 
         const amount = disabled ? 0 : getPetalSlotAmount(player, slotIndex);
 
@@ -538,8 +570,20 @@ function getVirtualPetalAngle(player, virtualIndex, totalVirtual) {
     return player.angleBase + (virtualIndex * Math.PI * 2) / totalVirtual;
 }
 
-function getVirtualPetalPos(player, virtualIndex, totalVirtual, type = null, extended = false) {
+function getVirtualPetalPos(
+    player,
+    virtualIndex,
+    totalVirtual,
+    type = null,
+    extended = false,
+    origin = null,
+    orbitRadius = null
+) {
     const a = getVirtualPetalAngle(player, virtualIndex, totalVirtual);
+
+    const cx = Number.isFinite(origin?.x) ? origin.x : player.x;
+    const cy = Number.isFinite(origin?.y) ? origin.y : player.y;
+    const baseRadius = Number.isFinite(orbitRadius) ? orbitRadius : player.petalRadius;
 
     let extraDistance = 0;
     let flapOffset = 0;
@@ -557,8 +601,8 @@ function getVirtualPetalPos(player, virtualIndex, totalVirtual, type = null, ext
     }
 
     return {
-        x: player.x + Math.cos(a) * (player.petalRadius + extraDistance) - Math.sin(a) * flapOffset,
-        y: player.y + Math.sin(a) * (player.petalRadius + extraDistance) + Math.cos(a) * flapOffset,
+        x: cx + Math.cos(a) * (baseRadius + extraDistance) - Math.sin(a) * flapOffset,
+        y: cy + Math.sin(a) * (baseRadius + extraDistance) + Math.cos(a) * flapOffset,
         angle: a
     };
 }
@@ -646,10 +690,10 @@ function getPlayerMaxPetalReach(player) {
         const type = PetalTypes[petal.typeId];
         if (!type) continue;
 
-        const amount = Math.max(1, resolvePetalMultiCount(type, petal.rarity));
+        const amount = Math.max(1, resolvePetalMultiCount(type, petal.rarity, player));
         const r = getPetalRadius(type, petal.rarity);
 
-        if (resolvePetalClumps(type, petal.rarity)) {
+        if (resolvePetalClumps(type, petal.rarity, player)) {
             // Clumped petals can extend a little around their parent slot.
             reach = Math.max(reach, r * (1 + Math.max(0, amount - 1) * 1.75));
         } else {
@@ -661,7 +705,7 @@ function getPlayerMaxPetalReach(player) {
     return reach;
 }
 
-function getPetalReloadTime(type, rarity) {
+function getPetalReloadTime(type, rarity, player) {
     const base = Number.isFinite(type?.reload) ? type.reload : 1;
     const r = clampPetalRarity(rarity);
 
@@ -692,29 +736,58 @@ function getPetalReloadTime(type, rarity) {
         return Math.max(0, base * Math.pow(0.5, r));
     }
 
-    return Math.max(0, base);
+    let result = Math.max(0, base);
+
+    // Apply player talent reload reduction if present
+    try {
+        const rank = player?.talents?.reload ?? 0;
+        const index = rank > 0 ? rank - 1 : -1;
+        const pct = Number.isFinite(index) && index >= 0 ? (TALENT_CONFIG.reloadPct?.[index] ?? 0) : 0;
+        if (pct > 0) result = Math.max(0, result * (1 - pct));
+    } catch (e) {
+        // ignore
+    }
+
+    return result;
 }
 
-function getPetalMaxHp(type, rarity) {
+function getPetalMaxHp(type, rarity, ownerPlayer) {
     const base = type?.maxHp ?? 1;
 
     if (type?.fixedMaxHp) {
         return base;
     }
 
-    return base * petalStatScale(rarity);
+    let result = base * petalStatScale(rarity);
+
+    // Apply petal HP talent if present
+    try {
+        const rank = ownerPlayer?.talents?.petalHp ?? 0;
+        const index = rank > 0 ? rank - 1 : -1;
+        const pct = Number.isFinite(index) && index >= 0 ? (TALENT_CONFIG.petalHpPct?.[index] ?? 0) : 0;
+        if (pct > 0) result = result * (1 + pct);
+    } catch (e) {
+        // ignore
+    }
+
+    return result;
 }
 
 function getPetalRadius(type, rarity) {
+    if (type?.id === "moonRock") {
+        return PLAYER.radius * Math.pow(1.375, clampPetalRarity(rarity));
+    }
+
     const mult = Number.isFinite(type?.radius) ? type.radius : 1;
     return PETAL.radius * mult;
 }
 
-function syncPetalMultiState(petal) {
+function syncPetalMultiState(petal, ownerPlayer) {
     if (!petal) return;
 
+    const owner = ownerPlayer || petal._ownerPlayer || null;
     const type = PetalTypes[petal.typeId];
-    const amount = resolvePetalMultiCount(type, petal.rarity);
+    const amount = resolvePetalMultiCount(type, petal.rarity, owner);
 
     if (!Array.isArray(petal.multiHp)) petal.multiHp = [];
     if (!Array.isArray(petal.multiHitCd)) petal.multiHitCd = [];
@@ -754,6 +827,45 @@ function petalMultiAliveCount(petal) {
     }
 
     return alive;
+}
+
+function isMoonRockPetal(petal) {
+    return petal?.typeId === "moonRock";
+}
+
+function getActiveMoonRockSlotIndex(player) {
+    if (!player || !Array.isArray(player.petals)) return -1;
+
+    for (let i = 0; i < player.petals.length; i++) {
+        const petal = player.petals[i];
+        if (!petal || petal.disabledByStack || !petal.isAlive()) continue;
+        if (petal.typeId === "moonRock") return i;
+    }
+
+    return -1;
+}
+
+function getMoonRockOrbitCenter(player) {
+    const slot = getActiveMoonRockSlotIndex(player);
+    if (slot < 0) {
+        return {
+            slot: -1,
+            x: player.x,
+            y: player.y,
+            radius: PLAYER.radius
+        };
+    }
+
+    const petal = player.petals[slot];
+    const sim = player.petalSim?.[slot] ?? { x: player.x, y: player.y };
+    const type = PetalTypes[petal.typeId];
+
+    return {
+        slot,
+        x: sim.x,
+        y: sim.y,
+        radius: getPetalRadius(type, petal.rarity)
+    };
 }
 
 // -------------------- Mob Types --------------------
@@ -1269,7 +1381,7 @@ function chooseMobType(zone) {
 }
 
 try {
-    currentMapData = loadMap("maps/sewersMaze.tmj");
+    currentMapData = loadMap("maps/antHell.tmj");
     const zones = parseMobSpawnZones(currentMapData);
     mobSpawnZones.push(...zones);
     console.log("Loaded map with", zones.length, "spawn zones");
@@ -1370,6 +1482,15 @@ class Petal {
     }
 
     setType(typeId, rarity = this.rarity ?? 0) {
+        const oldType = PetalTypes[this.typeId];
+
+        // keep the owner reference alive for swaps
+        const owner = this._ownerPlayer || null;
+
+        if (oldType?.id === "sponge") {
+            flushSpongeDebt(this, owner);
+        }
+
         const t = PetalTypes[typeId];
         if (!t) return;
 
@@ -1380,17 +1501,20 @@ class Petal {
         const scale = petalStatScale(this.rarity);
 
         this.dmg = (t.dmg ?? 0) * scale;
-        this.maxHp = getPetalMaxHp(t, this.rarity);
+        this.maxHp = getPetalMaxHp(t, this.rarity, owner);
         this.hp = this.maxHp;
 
         this.multiHp = [];
         this.multiHitCd = [];
         this.multiDamageCd = [];
         this.multiReloadLeft = [];
-        syncPetalMultiState(this);
+        syncPetalMultiState(this, owner);
 
-        this.reloadTime = getPetalReloadTime(t, this.rarity);
+        this.reloadTime = getPetalReloadTime(t, this.rarity, owner);
         this.reloadLeft = 0;
+
+        this.poison = (t.poison ?? 0) * scale;
+        this.poisonTime = t.poisonTime ?? 0;
 
         this.dropped = false;
         this.dropX = 0;
@@ -1402,10 +1526,14 @@ class Petal {
 
         this.multiBodies = [];
 
-        // rose-only
         this.healAmount = (t.heal ?? 0) * scale;
         this.healCooldown = t.healCooldown ?? 0;
         this.healLeft = this.healCooldown;
+
+        this.spongeDebt = 0;
+        this.spongeDrainLeft = 0;
+
+        this.randoms = Array.from({ length: 30 }, () => randf(0, 1));
     }
 
     isAlive() {
@@ -1475,6 +1603,28 @@ class Petal {
     }
 
     update(dt, ownerPlayer) {
+        // always refresh owner reference
+        this._ownerPlayer = ownerPlayer || this._ownerPlayer || null;
+
+        // Recompute reloadTime and maxHp using owner talents when available
+        try {
+            const t = PetalTypes[this.typeId];
+            if (t) {
+                const newReload = getPetalReloadTime(t, this.rarity, this._ownerPlayer);
+                if (Number.isFinite(newReload)) this.reloadTime = newReload;
+
+                const newMaxHp = getPetalMaxHp(t, this.rarity, this._ownerPlayer);
+                if (Number.isFinite(newMaxHp)) {
+                    const old = this.maxHp || 0;
+                    this.maxHp = newMaxHp;
+                    // adjust current hp proportionally
+                    if (old > 0) this.hp = Math.max(0, Math.min(this.hp + (this.maxHp - old), this.maxHp));
+                }
+            }
+        } catch (e) {
+            // ignore
+        }
+
         if (this.hitCd > 0) this.hitCd = Math.max(0, this.hitCd - dt);
 
         syncPetalMultiState(this);
@@ -1520,7 +1670,7 @@ class Petal {
         this.hp = this.multiHp.reduce((sum, hp) => sum + Math.max(0, hp || 0), 0);
         this.reloadLeft = anyReloading ? soonestReload : 0;
 
-        if (this.typeId === "rose" && anyAlive) {
+        if (this.typeId === "rose" && anyAlive || this.typeId === "tulip" && anyAlive) {
             this.healLeft -= dt;
 
             if (this.healLeft <= 0) {
@@ -1550,6 +1700,22 @@ class Petal {
                 0,
                 ownerPlayer.maxHp
             );
+        }
+
+        if (this.typeId === "sponge" && ownerPlayer && this.isAlive() && !this.disabledByStack) {
+            const debt = this.spongeDebt || 0;
+
+            if (debt > 0) {
+                const period = getSpongePeriod(this.rarity);
+                const left = Math.max(this.spongeDrainLeft || period, 0.001);
+
+                const drain = Math.min(debt, (debt / left) * dt);
+
+                ownerPlayer.hp = clamp(ownerPlayer.hp - drain, 0, ownerPlayer.maxHp);
+
+                this.spongeDebt = debt - drain;
+                this.spongeDrainLeft = Math.max(0, left - dt);
+            }
         }
     }
 }
@@ -1643,6 +1809,15 @@ function getPlayerMaxHpBonus(player) {
     }
 
     return bonus;
+}
+
+function getPlayerTalentMaxHpBonus(player) {
+    if (!player) return 0;
+
+    const rank = Math.max(0, player?.talents?.maxHp ?? 0);
+    const index = rank > 0 ? rank - 1 : -1;
+    const pct = Number.isFinite(index) && index >= 0 ? (TALENT_CONFIG.playerMaxHpPct?.[index] ?? 0) : 0;
+    return player.baseMaxHp * pct;
 }
 
 function getPlayerAggroRangeMultiplier(player) {
@@ -1746,7 +1921,7 @@ class PlayerState {
 
         this.faction = FACTION.PLAYER;
 
-        this.level = 100;
+        this.level = 0;
         this.exp = 0;
         this.expToNext = getExpRequiredForNextLevel(this.level);
 
@@ -1777,12 +1952,21 @@ class PlayerState {
 
         this.godMode = false;
 
+        // Talent points and ranks
+        this.talentPoints = 0;
+        this.talents = {
+            reload: 0,
+            maxHp: 0,
+            duplicator: 0,
+            petalHp: 0
+        };
+
         // inventory stores TYPE IDs (strings)
         this.inv = [];
 
         // initial loadout random for now
-        this.petals = Array.from({ length: this.slotCount }, () => new Petal("basic", 5));
-        this.secondaryPetals = Array.from({ length: this.slotCount }, () => new Petal("basic", 5));
+        this.petals = Array.from({ length: this.slotCount }, () => new Petal("basic", 0));
+        this.secondaryPetals = Array.from({ length: this.slotCount }, () => new Petal("basic", 0));
 
         // inventory stores TYPE IDs (strings)
         this.inv = [];
@@ -1871,7 +2055,7 @@ class PlayerState {
 
         this.syncSlotCount();
 
-        this.maxHp = this.baseMaxHp + getPlayerMaxHpBonus(this);
+        this.maxHp = this.baseMaxHp + getPlayerMaxHpBonus(this) + getPlayerTalentMaxHpBonus(this);
 
         if (this.maxHp > oldMaxHp) {
             this.hp += this.maxHp - oldMaxHp;
@@ -1879,6 +2063,26 @@ class PlayerState {
 
         this.hp = clamp(this.hp, 0, this.maxHp);
         this.expToNext = getExpRequiredForNextLevel(this.level);
+
+        // Reconcile talent points: player earns 2 points per 2 levels.
+        try {
+            this.talents = this.talents || { reload: 0, maxHp: 0, duplicator: 0, petalHp: 0 };
+
+            const earned = Math.floor(this.level / 2) * 2;
+
+            // compute spent = sum of costs for each rank previously bought
+            let spent = 0;
+            for (const key of Object.keys(this.talents)) {
+                const rank = Math.max(0, this.talents[key] | 0);
+                for (let i = 0; i < rank; i++) {
+                    spent += (TALENT_CONFIG.costForRarity?.(i) ?? (i + 1));
+                }
+            }
+
+            this.talentPoints = Math.max(0, earned - spent);
+        } catch (e) {
+            // ignore
+        }
     }
 
     setLevel(level) {
@@ -1947,6 +2151,8 @@ class PlayerState {
             this.level++;
             levelsGained++;
 
+            // talent points are reconciled in syncLevelStats()
+
             if (levelsGained > LEVELING.maxLevel + 5) break;
         }
 
@@ -2011,7 +2217,7 @@ class PlayerState {
 
         this.syncLevelStats();
         this.refreshPetalStackDisabledCache();
-        
+
 
         let speed = this.godMode ? PLAYER.speed * 10 : PLAYER.speed;
         speed *= getPlayerMovementSpeedMultiplier(this);
@@ -2057,10 +2263,17 @@ class PlayerState {
 
         this.wasRetracting = retractPressed;
 
-        // attempt move with wall collision
         if (this.bubblePushVx || this.bubblePushVy) {
-            this.vx += this.bubblePushVx || 0;
-            this.vy += this.bubblePushVy || 0;
+            const moonRockSlot = getActiveMoonRockSlotIndex(this);
+            const moonRockSim = moonRockSlot >= 0 ? this.petalSim?.[moonRockSlot] : null;
+
+            if (moonRockSim) {
+                moonRockSim.vx += this.bubblePushVx || 0;
+                moonRockSim.vy += this.bubblePushVy || 0;
+            } else {
+                this.vx += this.bubblePushVx || 0;
+                this.vy += this.bubblePushVy || 0;
+            }
 
             const decay = Math.exp(-10 * dt);
             this.bubblePushVx *= decay;
@@ -2129,6 +2342,31 @@ class PlayerState {
                 continue;
             }
 
+            if (petal?.typeId === "moonRock") {
+                const s = this.petalSim[i];
+
+                const dx = this.x - s.x;
+                const dy = this.y - s.y;
+                const dist = Math.hypot(dx, dy);
+
+                if (dist > 0.001) {
+                    const speed = 150;
+
+                    s.vx = dx / dist * speed;
+                    s.vy = dy / dist * speed;
+
+                    moveWithWalls(
+                        s,
+                        s.vx * dt,
+                        s.vy * dt,
+                        getPetalRadius("moonRock", petal.rarity)
+                    );
+                } else {
+                    s.vx = 0;
+                    s.vy = 0;
+                }
+            }
+
             if (petal?.dropped) {
                 const type = PetalTypes[petal.typeId];
 
@@ -2182,13 +2420,13 @@ class PlayerState {
                 }
 
                 // existing landmine / normal dropped logic below
-                syncPetalMultiState(petal);
+                syncPetalMultiState(petal, this);
 
                 if (!Array.isArray(petal.multiBodies)) {
                     petal.multiBodies = [];
                 }
 
-                const amount = resolvePetalMultiCount(type, petal.rarity);
+                const amount = resolvePetalMultiCount(type, petal.rarity, this);
 
                 while (petal.multiBodies.length < amount) {
                     const target = petal.dropTargets?.[petal.multiBodies.length];
@@ -2286,7 +2524,7 @@ class PlayerState {
         if (!pos) return;
 
         const bodies = syncPetalBodies(this, slotIndex, petal, type);
-        const amount = resolvePetalMultiCount(type, petal.rarity);
+        const amount = resolvePetalMultiCount(type, petal.rarity, this);
 
         const petalAngle = Math.atan2(pos.y - this.y, pos.x - this.x) || 0;
 
@@ -2334,12 +2572,26 @@ class PlayerState {
     getPetalTargetWorldPos(i, orbitData = null) {
         const { layout, total } = orbitData ?? getPetalOrbitLayout(this);
         const info = layout[i];
+        const petal = this.petals[i];
+
+        const moonRock = getMoonRockOrbitCenter(this);
+        const isMoonRock = isMoonRockPetal(petal) && moonRock.slot === i;
 
         const virtualIndex = info ? info.start : i;
         const a = getVirtualPetalAngle(this, virtualIndex, total);
 
-        let tx = this.x + Math.cos(a) * this.petalRadius;
-        let ty = this.y + Math.sin(a) * this.petalRadius;
+        if (isMoonRock) {
+            return {
+                x: this.x,
+                y: this.y,
+                angle: a
+            };
+        }
+
+        const orbitRadius = this.petalRadius + Math.max(0, moonRock.radius - PLAYER.radius);
+
+        let tx = moonRock.x + Math.cos(a) * orbitRadius;
+        let ty = moonRock.y + Math.sin(a) * orbitRadius;
         let bestD2 = Infinity;
 
         // slight attraction toward nearby mobs
@@ -3103,6 +3355,21 @@ AggroTypes.fleeSine = (mob, dt, target) => {
 };
 
 AggroTypes.shootMissile = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+    const aim = Math.atan2(dy, dx);
+
+    mob.desiredAngle = aim;
+
+    if (mob.shootCd <= 0) {
+        spawnMissile(mob, target);
+
+        // faster fire at higher rarity (tweak to taste)
+        mob.shootCd = clamp(1.35 / (1 + 0.06 * mob.rarity), 0.55, 1.35);
+    }
+};
+
+AggroTypes.shootPickaxe = (mob, dt, target) => {
     stopMobDesiredMove(mob);
 
     const dx = target.x - mob.x;
@@ -3112,7 +3379,66 @@ AggroTypes.shootMissile = (mob, dt, target) => {
     mob.desiredAngle = aim;
 
     if (mob.shootCd <= 0) {
-        spawnMissile(mob, target);
+        const type = MobObjectTypes.pickaxe;
+        if (!type) return;
+
+        const mobR = (mob.radius || MOB.radius);
+
+        const ox = Math.cos(mob.angle) * (mobR + 6);
+        const oy = Math.sin(mob.angle) * (mobR + 6);
+
+        const obj = new MobObject(
+            type,
+            mob.rarity,
+            mob.x + ox,
+            mob.y + oy,
+            mob.angle,
+            target,
+            mob.id
+        );
+
+        obj.vx = Math.cos(obj.angle) * obj.speed;
+        obj.vy = Math.sin(obj.angle) * obj.speed;
+        obj.faction = mob.faction;
+
+        mobObjects.push(obj);
+
+        // faster fire at higher rarity (tweak to taste)
+        mob.shootCd = clamp(1.35 / (1 + 0.06 * mob.rarity), 0.55, 1.35);
+    }
+};
+
+AggroTypes.shootBullet = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+    const aim = Math.atan2(dy, dx);
+
+    mob.desiredAngle = aim;
+
+    if (mob.shootCd <= 0) {
+        const type = MobObjectTypes.bullet;
+        if (!type) return;
+
+        const mobR = (mob.radius || MOB.radius);
+
+        const ox = Math.cos(mob.angle) * (mobR + 6);
+        const oy = Math.sin(mob.angle) * (mobR + 6);
+
+        const obj = new MobObject(
+            type,
+            mob.rarity,
+            mob.x + ox,
+            mob.y + oy,
+            mob.angle,
+            target,
+            mob.id
+        );
+
+        obj.vx = Math.cos(obj.angle) * obj.speed;
+        obj.vy = Math.sin(obj.angle) * obj.speed;
+        obj.faction = mob.faction;
+
+        mobObjects.push(obj);
 
         // faster fire at higher rarity (tweak to taste)
         mob.shootCd = clamp(1.35 / (1 + 0.06 * mob.rarity), 0.55, 1.35);
@@ -3802,21 +4128,6 @@ class MobState {
             }
         }
 
-        if (this.type === "elephant") {
-            this.smashCd = Math.max(0, this.smashCd - dt);
-            if (target && target.hp > 0) {
-                const dx = target.x - this.x;
-                const dy = target.y - this.y;
-                const dist2 = dx * dx + dy * dy;
-                const stompRange = this.stompRange ?? this.radius * 1.4;
-                if (this.smashCd <= 0 && dist2 <= stompRange * stompRange) {
-                    const stompDmg = Math.round((this.dmg || 30) * (this.stompDamageMult ?? 1.35));
-                    applyEntityDamage(target, stompDmg, this);
-                    this.smashCd = this.stompCd ?? 3.0;
-                }
-            }
-        }
-
         // Actual contact damage is handled once in tick() by applyEntityDamage().
         // MobState.update() only chooses targets and movement now.
 
@@ -4042,12 +4353,21 @@ class MobState {
 }
 
 class PickupState {
-    constructor(typeId, rarity, x, y, ownerPlayerId = null) {
+    constructor(typeId, rarity, x, y, ownerPlayerId = null, opts = {}) {
         this.id = nextPickupId++;
         this.typeId = typeId;
         this.rarity = clampPetalRarity(rarity);
-        this.x = x + randf(-10, 10);
-        this.y = y + randf(-10, 10);
+
+        const spread = Number.isFinite(opts.spread) ? opts.spread : 0;
+        this.x = x + randf(-spread, spread);
+        this.y = y + randf(-spread, spread);
+
+        this.vx = Number.isFinite(opts.vx) ? opts.vx : 0;
+        this.vy = Number.isFinite(opts.vy) ? opts.vy : 0;
+
+        this.drag = Number.isFinite(opts.drag) ? opts.drag : 0.985;
+        this.bounce = Number.isFinite(opts.bounce) ? opts.bounce : 0.58;
+
         this.life = PICKUP_LIFETIME;
         this.radius = 10;
         this.ownerPlayerId = ownerPlayerId;
@@ -4055,11 +4375,75 @@ class PickupState {
 
     update(dt) {
         this.life -= dt;
+        if (this.life <= 0) return;
+
+        const drag = Math.pow(this.drag, dt * 60);
+        this.vx *= drag;
+        this.vy *= drag;
+
+        const r = this.radius;
+
+        let nx = clamp(this.x + this.vx * dt, r, WORLD.w - r);
+        if (!isWallAt(nx, this.y)) {
+            this.x = nx;
+        } else {
+            this.vx = -this.vx * this.bounce;
+        }
+
+        let ny = clamp(this.y + this.vy * dt, r, WORLD.h - r);
+        if (!isWallAt(this.x, ny)) {
+            this.y = ny;
+        } else {
+            this.vy = -this.vy * this.bounce;
+        }
+
+        // tiny shove if it somehow starts embedded in a wall
+        if (isWallAt(this.x, this.y)) {
+            const tries = [
+                [this.x + r, this.y],
+                [this.x - r, this.y],
+                [this.x, this.y + r],
+                [this.x, this.y - r]
+            ];
+
+            for (const [tx, ty] of tries) {
+                const cx = clamp(tx, r, WORLD.w - r);
+                const cy = clamp(ty, r, WORLD.h - r);
+                if (!isWallAt(cx, cy)) {
+                    this.x = cx;
+                    this.y = cy;
+                    break;
+                }
+            }
+        }
     }
 
     isDead() {
         return this.life <= 0;
     }
+}
+
+function spawnLootPickup(mob, typeId, rarity, ownerPlayerId = null, order = 0, total = 1) {
+    if (!PetalTypes[typeId]) return;
+
+    const angle = (order / Math.max(1, total)) * Math.PI * 2;
+    const push = PETAL_DROP.outwardImpulse + randf(20, 60);
+    const spawnR = 15;
+
+    pickups.push(new PickupState(
+        typeId,
+        rarity,
+        mob.x + Math.cos(angle) * spawnR,
+        mob.y + Math.sin(angle) * spawnR,
+        ownerPlayerId,
+        {
+            vx: Math.cos(angle) * push,
+            vy: Math.sin(angle) * push,
+            spread: 0,
+            drag: 0.885,
+            bounce: 0.58
+        }
+    ));
 }
 
 // -------------------- Server State --------------------
@@ -4242,6 +4626,27 @@ function rollZoneMobRarity(zone) {
     return clamp(rarity, 0, sizeScaling.length - 1);
 }
 
+function getZoneLivingMobCount(zone) {
+    if (!zone) return 0;
+
+    let count = 0;
+    for (const mob of mobs) {
+        if (!mob || mob.hp <= 0) continue;
+        if (isPointInZone(mob.x, mob.y, zone)) count++;
+    }
+    return count;
+}
+
+function getSpawnBodyCountForType(type) {
+    if (!type) return 1;
+
+    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel" || type.id === "centipede_evil") {
+        return Math.max(1, Math.floor(Number(type.length) || 5));
+    }
+
+    return 1;
+}
+
 function spawnMobInZone(zone) {
     let type = null;
     let rarity = 0;
@@ -4262,6 +4667,12 @@ function spawnMobInZone(zone) {
 
     if (!foundAllowed) return false;
 
+    const plannedBodies = getSpawnBodyCountForType(type);
+    const zoneCap = Number.isFinite(zone?.maxMobs) ? Math.max(0, Math.floor(zone.maxMobs)) : 25;
+    if (getZoneLivingMobCount(zone) + plannedBodies > zoneCap) {
+        return false;
+    }
+
     const pt = randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY);
 
     const m = new MobState(type, rarity);
@@ -4274,10 +4685,10 @@ function spawnMobInZone(zone) {
 
     mobs.push(m);
 
-    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel") {
+    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel" || type.id === "centipede_evil") {
         m.chainGroupId = m.id;
 
-        const len = type.length || 5;
+        const len = getSpawnBodyCountForType(type);
         let prev = m;
 
         for (let i = 1; i < len; i++) {
@@ -4337,31 +4748,51 @@ function spawnMobFallback() {
     return spawnMobInZone(zone);
 }
 
-function ensureMobs() {
-    if (mobSpawnZones.length === 0) {
-        while (mobs.length < MAX_MOBS) {
-            spawnMobFallback();
-        }
-        return;
+function trimArrayFront(arr, maxLen) {
+    const excess = arr.length - maxLen;
+    if (excess > 0) {
+        arr.splice(0, excess);
     }
+}
 
-    for (const zone of mobSpawnZones) {
-        const zoneCap = Math.max(0, zone.maxMobs || 0);
-        if (zoneCap <= 0) continue;
+let mobSpawnAcc = 0;
+let mobSpawnWarmup = 0;
 
-        let zoneCount = countMobsInZone(zone);
-        let safety = 0;
-        let spawnedCount = 0;
+function getMobSpawnRate() {
+    const zoneCount = Math.max(1, mobSpawnZones.length);
+    const fullness = 1 - (mobs.length / Math.max(1, MAX_MOBS));
 
-        while (zoneCount < zoneCap && mobs.length < MAX_MOBS && safety < zoneCap * 2 + 50) {
-            const spawned = spawnMobInZone(zone);
-            if (spawned) {
-                zoneCount = countMobsInZone(zone);
-                spawnedCount++;
+    // Faster baseline + more scaling when the world is emptier.
+    return 20;
+}
+
+function ensureMobs(dt) {
+    if (mobs.length >= MAX_MOBS) return;
+
+    // Reach full spawn speed sooner.
+    mobSpawnWarmup = Math.min(1, mobSpawnWarmup + dt / 20);
+
+    mobSpawnAcc += dt * getMobSpawnRate() * mobSpawnWarmup;
+
+    // Spawn a little more aggressively, but still not in huge bursts.
+    let spawnedThisTick = 0;
+
+    while (mobSpawnAcc >= 1 && mobs.length < MAX_MOBS && spawnedThisTick < 2) {
+        mobSpawnAcc -= 1;
+
+        let spawned = false;
+
+        for (let tries = 0; tries < 5 && !spawned; tries++) {
+            if (mobSpawnZones.length === 0) {
+                spawned = spawnMobFallback();
+            } else {
+                const zone = pick(mobSpawnZones);
+                if (zone) spawned = spawnMobInZone(zone);
             }
-            safety++;
         }
-        console.log(`Zone with max_mobs ${zoneCap} spawned ${spawnedCount} mobs, final count ${zoneCount}`);
+
+        if (!spawned) break;
+        spawnedThisTick++;
     }
 }
 
@@ -4550,7 +4981,7 @@ function handlePickups(dt) {
                 continue;
             }
 
-            const r = PLAYER.radius + pk.radius;
+            const r = PLAYER.radius + pk.radius + getPlayerPetalPickupRadiusBonus(player);
 
             if (dist2(player.x, player.y, pk.x, pk.y) <= r * r) {
                 const added = player.addToInventory(pk.typeId, pk.rarity);
@@ -4570,22 +5001,43 @@ function handlePickups(dt) {
     }
 }
 
-// -------------------- Networking --------------------
-// Parts of the snapshot that are identical for every viewer. Computed once per
-// snapshot tick instead of once per connected player (previously this whole
-// block was redone from scratch inside makeSnapshot() for every recipient).
+const MOB_VIEW_DISTANCE = 2200; // tweak this
+const MOB_VIEW_LIMIT = 120;      // tweak this
+let worldJSONCache = null;
 function buildSharedSnapshotData() {
-    // copy arrays quickly
     const ps = playersArr.map(p => ({
-        id: p.id, name: p.name, x: p.x, y: p.y, radius: p.radius, lookAngle: Math.atan2(Number.isFinite(p.input?.mouseY) ? p.input.mouseY - p.y : 0, Number.isFinite(p.input?.mouseX) ? p.input.mouseX - p.x : 1), hp: p.hp, maxHp: p.maxHp, level: p.level, exp: p.exp, expToNext: p.expToNext, slotCount: p.slotCount, bodyDmg: p.bodyDmg, angleBase: p.angleBase, petalRadius: p.petalRadius, hasAntennae: playerHasActivePetalType(p, "antennae"), antennaeRarity: getActivePetalTypeRarity(p, "antennae"), petals: p.petals.map((petal, i) => {
-            const type = PetalTypes[petal.typeId]; const disabledByStack = p.isSlotStackDisabledFast?.(i) ?? isPetalSlotStackDisabled(p, i); petal.disabledByStack = disabledByStack; const noPetalBody = !!type?.noPetalBody;
+        id: p.id,
+        name: p.name,
+        x: p.x,
+        y: p.y,
+        radius: p.radius,
+        lookAngle: Math.atan2(
+            Number.isFinite(p.input?.mouseY) ? p.input.mouseY - p.y : 0,
+            Number.isFinite(p.input?.mouseX) ? p.input.mouseX - p.x : 1
+        ),
+        hp: p.hp,
+        maxHp: p.maxHp,
+        level: p.level,
+        exp: p.exp,
+        expToNext: p.expToNext,
+        slotCount: p.slotCount,
+        bodyDmg: p.bodyDmg,
+        angleBase: p.angleBase,
+        petalRadius: p.petalRadius,
+        hasAntennae: playerHasActivePetalType(p, "antennae"),
+        antennaeRarity: getActivePetalTypeRarity(p, "antennae"),
+        petals: p.petals.map((petal, i) => {
+            const type = PetalTypes[petal.typeId];
+            const disabledByStack = p.isSlotStackDisabledFast?.(i) ?? isPetalSlotStackDisabled(p, i);
+            petal.disabledByStack = disabledByStack;
+            const noPetalBody = !!type?.noPetalBody;
 
             const pos = p.petalSim?.[i] ?? { x: p.x, y: p.y };
             const angle = Math.atan2(pos.y - p.y, pos.x - p.x);
 
-            syncPetalMultiState(petal);
+            syncPetalMultiState(petal, p);
 
-            const multiAmount = Math.max(1, resolvePetalMultiCount(type, petal.rarity));
+            const multiAmount = Math.max(1, resolvePetalMultiCount(type, petal.rarity, p));
             const totalMaxHp = petal.maxHp * multiAmount;
             const visibleMultiBodies = (disabledByStack || noPetalBody) ? [] : petal.multiBodies;
 
@@ -4600,7 +5052,6 @@ function buildSharedSnapshotData() {
                         angle: body.angle ?? 0
                     }))
                     : [],
-
                 typeId: petal.typeId,
                 rarity: petal.rarity,
                 hp: petal.hp,
@@ -4612,13 +5063,11 @@ function buildSharedSnapshotData() {
                 spinAngle: petal.typeId === "missile"
                     ? angle
                     : getPetalSpinAngle(i, 0, p.time, type, petal.rarity),
-
                 multi: multiAmount,
                 clumps: !!type?.clumps,
                 splitMultiDamage: !!type?.splitMultiDamage,
-
                 multiPetalRadius: getPetalRadius(type, petal.rarity),
-
+                randoms: petal.randoms,
                 multiPetalPos: (disabledByStack || noPetalBody) ? [] : (
                     Array.isArray(petal.multiBodies) && petal.multiBodies.length > 0
                         ? petal.multiBodies
@@ -4634,11 +5083,9 @@ function buildSharedSnapshotData() {
                         )
                 ).map(mp => {
                     const subIndex = mp.index ?? 0;
-
                     return {
                         ...mp,
                         angle: mp.angle ?? angle,
-
                         spinAngle: petal.typeId === "missile"
                             ? (mp.angle ?? angle)
                             : getPetalSpinAngle(i, subIndex, p.time, type, petal.rarity),
@@ -4653,16 +5100,13 @@ function buildSharedSnapshotData() {
                         dropY: petal.dropY,
                     };
                 }),
-
                 light: type?.light ?? null
             };
         }),
         secondaryPetals: p.secondaryPetals.map(petal => {
             const type = PetalTypes[petal.typeId];
-
-            syncPetalMultiState(petal);
-
-            const multiAmount = Math.max(1, resolvePetalMultiCount(type, petal.rarity));
+            syncPetalMultiState(petal, p);
+            const multiAmount = Math.max(1, resolvePetalMultiCount(type, petal.rarity, p));
             const totalMaxHp = petal.maxHp * multiAmount;
 
             return {
@@ -4676,9 +5120,10 @@ function buildSharedSnapshotData() {
             };
         }),
         petalPos: p.petalSim.map(s => ({ x: s.x, y: s.y })),
+        talentPoints: p.talentPoints || 0,
+        talents: p.talents || {},
         inv: p.inv.map(item => {
             const type = PetalTypes[item.typeId];
-
             return {
                 ...item,
                 label: type?.label ?? item.typeId
@@ -4686,14 +5131,29 @@ function buildSharedSnapshotData() {
         })
     }));
 
-    const ms = mobsArr;
+    const ms = mobsArr.map(m => ({
+        id: m.id,
+        type: m.type,
+        label: m.label,
+        rarity: m.rarity,
+        x: m.x,
+        y: m.y,
+        vx: m.vx,
+        vy: m.vy,
+        angle: m.angle,
+        hp: m.hp,
+        maxHp: m.maxHp,
+        radius: m.radius,
+        dmg: m.dmg,
+        life: m.life,
+        faction: m.faction,
+        randoms: m.randoms,
+        bodySegments: m.bodySegments,
+        chainPrevId: m.chainPrevId
+    }));
 
-    // Pickups are mapped once here (identical fields for every viewer); only
-    // the ownerPlayerId is kept around so each viewer can cheaply filter
-    // their own visible subset without re-mapping every field per player.
     const pm = pickups.map(k => {
         const type = PetalTypes[k.typeId];
-
         return {
             id: k.id,
             typeId: k.typeId,
@@ -4723,45 +5183,38 @@ function buildSharedSnapshotData() {
         life: o.life
     }));
 
-    // players/mobs/mobObjects are IDENTICAL for every viewer this tick — only
-    // pickups differ (per-player filtering). Previously the entire snapshot
-    // (including the full players/mobs/mobObjects payload) was rebuilt with
-    // JSON.stringify() once PER CONNECTED PLAYER, so cost scaled as
-    // O(playerCount x stateSize) — effectively quadratic as the game fills up,
-    // since stateSize itself grows with player count. Serializing the shared,
-    // viewer-independent chunks exactly once per tick and only re-serializing
-    // the small per-viewer pickups list turns that into O(stateSize + playerCount x pickupsSize).
     const worldJSON = worldJSONCache ?? (worldJSONCache = JSON.stringify(WORLD));
     const playersJSON = JSON.stringify(ps);
-    const mobsJSON = JSON.stringify(ms);
+    const pickupsJSON = JSON.stringify(pm);
     const mobObjectsJSON = JSON.stringify(os);
 
     return {
         now: Date.now(),
         worldJSON,
         playersJSON,
-        mobsJSON,
-        mobObjectsJSON,
-        pickupsMapped: pm
+        mobsMapped: ms,
+        pickupsJSON,
+        mobObjectsJSON
     };
 }
 
-let worldJSONCache = null;
-
-// Builds the final per-viewer snapshot wire message from the shared per-tick
-// data. The only viewer-specific work left is filtering pickups down to the
-// ones this player is allowed to see (their own private drops, plus public
-// ones). Returns a ready-to-send JSON string directly, reusing the
-// pre-serialized shared chunks instead of re-stringifying the full game
-// state for every connected player.
 function makeSnapshot(viewer, shared) {
-    const ks = shared.pickupsMapped
-        .filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
-        .map(({ ownerPlayerId, ...rest }) => rest);
+    const range2 = MOB_VIEW_DISTANCE * MOB_VIEW_DISTANCE;
+
+    const mobsVisible = shared.mobsMapped
+        .map(m => ({ m, d2: dist2(viewer.x, viewer.y, m.x, m.y) }))
+        .filter(o => o.d2 <= range2)
+        .sort((a, b) => a.d2 - b.d2)
+        .slice(0, MOB_VIEW_LIMIT)
+        .map(o => o.m);
+
+    const ks = shared.pickupsJSON
+        ? JSON.parse(shared.pickupsJSON).filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
+        : [];
 
     return (
         `{"t":"state","now":${shared.now},"world":${shared.worldJSON}` +
-        `,"players":${shared.playersJSON},"mobs":${shared.mobsJSON}` +
+        `,"players":${shared.playersJSON},"mobs":${JSON.stringify(mobsVisible)}` +
         `,"pickups":${JSON.stringify(ks)},"mobObjects":${shared.mobObjectsJSON}}`
     );
 }
@@ -4947,6 +5400,16 @@ function applyEntityDamage(target, amount, source = null, opts = {}) {
     const targetCdProp = opts.targetCdProp ?? null;
     if (targetCdProp && (target[targetCdProp] ?? 0) > 0) return false;
 
+    // before subtracting HP from the player
+    if (target instanceof PlayerState || target?.petals) {
+        const sponge = findActiveSpongePetal(target);
+
+        if (sponge) {
+            addSpongeDebt(sponge, amount);
+            return true; // damage was absorbed
+        }
+    }
+
     target.hp -= amount;
 
     const expPlayer =
@@ -4985,6 +5448,68 @@ function applyEntityDamage(target, amount, source = null, opts = {}) {
 
     return true;
 }
+
+// --- helper: find active sponge petal ---
+function findActiveSpongePetal(player) {
+    if (!player?.petals) return null;
+
+    for (let i = 0; i < player.petals.length; i++) {
+        const petal = player.petals[i];
+        if (!petal) continue;
+        if (petal.typeId !== "sponge") continue;
+        if (petal.disabledByStack) continue;
+        if (!petal.isAlive?.()) continue;
+        return petal;
+    }
+
+    return null;
+}
+
+function getSpongePeriod(rarity) {
+    return (clampPetalRarity(rarity) + 1) * 3;
+}
+
+function addSpongeDebt(petal, amount) {
+    if (!petal || amount <= 0) return;
+
+    petal.spongeDebt = (petal.spongeDebt || 0) + amount;
+    petal.spongeDrainLeft = Math.max(
+        petal.spongeDrainLeft || 0,
+        getSpongePeriod(petal.rarity)
+    );
+}
+
+function flushSpongeDebt(petal, ownerPlayer = petal?._ownerPlayer) {
+    if (!petal || !ownerPlayer) return;
+
+    const debt = petal.spongeDebt || 0;
+    if (debt <= 0) return;
+
+    ownerPlayer.hp = clamp(ownerPlayer.hp - debt, 0, ownerPlayer.maxHp);
+    petal.spongeDebt = 0;
+    petal.spongeDrainLeft = 0;
+}
+
+function clearPlayerSpongeDebt(player) {
+    if (!player) return;
+
+    const clear = (petal) => {
+        if (!petal || petal.typeId !== "sponge") return;
+        petal.spongeDebt = 0;
+        petal.spongeDrainLeft = 0;
+    };
+
+    for (const petal of player.petals || []) clear(petal);
+    for (const petal of player.secondaryPetals || []) clear(petal);
+}
+
+function applyPoison(target, dps, duration) {
+    if (!target || dps <= 0 || duration <= 0) return;
+
+    target.poisonLeft = Math.max(target.poisonLeft || 0, duration);
+    target.poisonDps = Math.max(target.poisonDps || 0, dps);
+}
+
 function getNearestPlayerToMob(mob) {
     let best = null;
     let bestD2 = Infinity;
@@ -5090,7 +5615,7 @@ function spawnFriendlyMobFromPetal(player, petal, slotIndex, subIndex = 0, posOv
     const mob = new MobState(mobType, summonRarity);
 
     //reduced size scaling so that it isn't OP
-    mob.radius = (mobType.radius ?? MOB.radius) * Math.pow(1.15, summonRarity);
+    //mob.radius = (mobType.radius ?? MOB.radius) * Math.pow(1.15, summonRarity);
 
     const spawnR = Math.max(20, mob.radius || MOB.radius);
     const a = randf(0, Math.PI * 2);
@@ -5350,6 +5875,7 @@ function pushDeadMob(deadIndices, index, mob) {
 
 function damagePetalSub(petal, subIndex, amount, source = null) {
     if (!petal) return false;
+    if (petal.typeId === "glass") return false; // glass petals are immune to damage
 
     const type = PetalTypes[petal.typeId];
 
@@ -5499,6 +6025,8 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
     const pos = player.petalSim?.[slotIndex];
     if (!petalType || !pos) return false;
 
+    const phasesThroughTargets = petal.typeId === "sandstorm";
+
     petal._deathOwner = player;
     petal._deathSlotIndex = slotIndex;
 
@@ -5520,7 +6048,7 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
 
         // Petals are physical bodies, like the second doc.
         // Push the target out from this exact petal body.
-        if (target && target.type !== undefined) {
+        if (!phasesThroughTargets && target && target.type !== undefined) {
             const fakePetalBody = {
                 x: mp.x,
                 y: mp.y
@@ -5536,6 +6064,10 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
 
         if (petal.typeId === "landmine" && petal.dropped) {
             return explodeLandmine(player, petal, deadIndices, subIndex, mp.x, mp.y);
+        }
+
+        if (petal.typeId === "fang") {
+            player.hp += Math.min(petal.dmg * .35, player.maxHp - player.hp);
         }
 
         let didDamage = false;
@@ -5571,24 +6103,27 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
 }
 
 function spawnPrivateDropForPlayers(mob) {
-    for (const player of playersArr) {
-        if (!player || player.hp <= 0) continue;
+    if (pickups.length >= MAX_PICKUPS) return;
 
-        pickups.push({
-            id: nextPickupId++,
-            ownerPlayerId: player.id,
-            x: mob.x,
-            y: mob.y,
-            typeId: mob.dropTypeId,
-            rarity: mob.dropRarity,
-            age: 0,
-            life: PICKUP_LIFETIME
-        });
-    }
+    const owners = playersArr.filter(p => p && p.hp > 0);
+    if (owners.length === 0) return;
+
+    const owner = pick(owners);
+
+    pickups.push({
+        id: nextPickupId++,
+        ownerPlayerId: owner.id,
+        x: mob.x,
+        y: mob.y,
+        typeId: mob.dropTypeId,
+        rarity: mob.dropRarity,
+        age: 0,
+        life: PICKUP_LIFETIME
+    });
 }
 
 function tick() {
-    ensureMobs();
+    ensureMobs(DT);
 
     refreshLists();
 
@@ -5785,9 +6320,6 @@ function tick() {
                     couldTouchPetal = true;
                 }
 
-                // Dropped-petal broad phase:
-                // dropped landmines are not near the player anymore, because that is literally
-                // what "dropped" means. Software, please try to keep up.
                 if (!couldTouchPetal) {
                     for (let i = 0; i < player.petals.length && !couldTouchPetal; i++) {
                         const petal = player.petals[i];
@@ -5914,6 +6446,9 @@ function tick() {
         for (const p of plArr) {
             if (!p || p.hp <= 0) continue;
 
+            // Respect faction rules for projectiles as well.
+            if (!canDamageFaction(o.faction, p.faction)) continue;
+
             if (circlesTouch(o.x, o.y, o.radius, p.x, p.y, PLAYER.radius)) {
                 if (applyEntityDamage(p, o.dmg, o)) {
                     o.hp = 0;
@@ -6017,22 +6552,16 @@ function tick() {
         handleMobDeathSpawn(mob);
 
         const drops = Array.isArray(mob.drops) ? mob.drops : [];
+        const total = Math.max(1, drops.length);
 
+        let dropIndex = 0;
         for (const player of playersArr) {
             if (!player || player.hp <= 0) continue;
-
             for (const dropType of drops) {
                 if (!PetalTypes[dropType]) continue;
-
-                pickups.push(
-                    new PickupState(
-                        dropType,
-                        rollDropRarityFromMob(mob.rarity),
-                        mob.x,
-                        mob.y,
-                        player.id
-                    )
-                );
+                const rarity = rollDropRarityFromMob(mob.rarity);
+                spawnLootPickup(mob, dropType, rarity, player.id, dropIndex, total);
+                dropIndex++;
             }
         }
 
@@ -6099,6 +6628,7 @@ function tick() {
             const deathY = p.y;
 
             killPlayerSummons(p);
+            clearPlayerSpongeDebt(p);
 
             tryBloodSacrificeOnDeath(p, deathX, deathY);
 
@@ -6114,14 +6644,31 @@ function tick() {
 
     tickCount++;
 
-    if (tickCount % SNAPSHOT_EVERY_TICKS === 0) {
+    const MAX_WS_BUFFER = 2 * 1024 * 1024; // 2 MB
+
+    if (tickCount % SNAPSHOT_EVERY_TICKS === 0 && sockets.size > 0) {
         const shared = buildSharedSnapshotData();
 
         for (const [ws, playerId] of sockets.entries()) {
             const player = players.get(playerId);
             if (!player || ws.readyState !== WebSocket.OPEN) continue;
 
-            ws.send(makeSnapshot(player, shared));
+            // Drop clients that are falling behind
+            if (ws.bufferedAmount > MAX_WS_BUFFER) {
+                console.warn(`Dropping slow client ${player.name || playerId} (${ws.bufferedAmount} bytes buffered)`);
+                sockets.delete(ws);
+                players.delete(playerId);
+                ws.terminate();
+                continue;
+            }
+
+            const msg = makeSnapshot(player, shared);
+
+            ws.send(msg, { compress: true }, (err) => {
+                if (err) {
+                    console.warn(`Snapshot send failed for ${player.name || playerId}:`, err.message);
+                }
+            });
         }
     }
 }
@@ -6148,7 +6695,8 @@ app.get("/staticdata", (req, res) => {
         mobTypes: MobTypes,
         mobObjectTypes: MobObjectTypes,
         faction: FACTION,
-        sizeScaling
+        sizeScaling,
+        talentConfig: TALENT_CONFIG
     });
 });
 
@@ -6268,6 +6816,64 @@ wss.on("connection", (ws) => {
 
         if (msg.t === "dev_add_levels") {
             p.addLevels(msg.amount ?? 1);
+            return;
+        }
+
+        if (msg.t === "buy_talent") {
+            const which = String(msg.talent || "");
+            const valid = ["reload", "maxHp", "duplicator", "petalHp"];
+            if (!valid.includes(which)) {
+                ws.send(JSON.stringify({ t: "buy_talent_result", success: false, message: "Invalid talent." }));
+                return;
+            }
+
+            const cur = Math.max(0, p.talents?.[which] || 0);
+            if (cur >= PETAL_RARITY.max) {
+                ws.send(JSON.stringify({ t: "buy_talent_result", success: false, message: "Talent already maxed." }));
+                return;
+            }
+
+            const cost = TALENT_CONFIG.costForRarity(cur);
+            if ((p.talentPoints || 0) < cost) {
+                ws.send(JSON.stringify({ t: "buy_talent_result", success: false, message: "Not enough talent points.", required: cost, have: p.talentPoints }));
+                return;
+            }
+
+            p.talentPoints -= cost;
+            p.talents[which] = cur + 1;
+
+            // Apply immediate effects: recompute player HP and petal stats
+            try {
+                p.syncLevelStats();
+
+                for (const petal of (p.petals || []).concat(p.secondaryPetals || [])) {
+                    if (!petal) continue;
+                    petal._ownerPlayer = p;
+                    const t = PetalTypes[petal.typeId];
+                    if (!t) continue;
+                    petal.maxHp = getPetalMaxHp(t, petal.rarity, p);
+                    petal.reloadTime = getPetalReloadTime(t, petal.rarity, p);
+                    syncPetalMultiState(petal, p);
+                }
+
+                if (["reload", "duplicator", "petalHp"].includes(which)) {
+                    for (const petal of (p.petals || []).concat(p.secondaryPetals || [])) {
+                        if (!petal) continue;
+                        if (petal.dropped) continue;
+                        petal.setType(petal.typeId, petal.rarity);
+                    }
+                    p.snapPetalsToTargets();
+                }
+            } catch (e) {}
+
+            ws.send(JSON.stringify({
+                t: "buy_talent_result",
+                success: true,
+                talent: which,
+                rank: p.talents[which],
+                talentPoints: p.talentPoints,
+                talents: p.talents
+            }));
             return;
         }
 
