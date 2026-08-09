@@ -24,19 +24,51 @@ const PETAL_RARITY_SCALE = [
     6561  // rarity 8
 ];
 
+// Talent config: 9 rarities 0..8
+const TALENT_CONFIG = {
+    maxRarity: PETAL_RARITY.max,
+    // costs: rarity 0 costs 1, rarity 8 costs 9 (cost = rarity + 1)
+    costForRarity: (r) => (Math.max(0, Math.min(PETAL_RARITY.max, r)) + 1),
+
+    // Petal Reload: percentage reduction in reload time per rarity
+    reloadPct: [0.02, 0.05, 0.09, 0.12, 0.15, 0.20, 0.30, 0.50, 0.75],
+
+    // Max Health (player): additive percent increases to player max HP
+    playerMaxHpPct: [0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90],
+
+    // Duplicator: per-rarity multi increase for petals that have multi >=2.
+    // - Positive integer = add that many subpetals
+    // - -1 on highest rarity indicates duplicate-first-petal behavior
+    duplicatorMultiIncrease: [1, 2, 3, 4, 5, 6, 7, 7, -1],
+
+    // Petal Health: percentage increase to petal maxHp
+    petalHpPct: [0.02, 0.05, 0.09, 0.12, 0.15, 0.20, 0.30, 0.50, 0.75]
+};
+
 const PetalTypes = {
     basic: { id: "basic", label: "Basic", dmg: 10, maxHp: 10, reload: 2.0 },
+    moonRock: { id: "moonRock", label: "Moon", dmg: 3, maxHp: 5000, reload: 5.0, radius: 10, unstackable: true },
+    mandible: { id: "mandible", label: "Mandible", dmg: 11, maxHp: 10, reload: 2.25 },
+    heavy: { id: "heavy", label: "Heavy", dmg: 13, maxHp: 200, reload: 5.0, radius: 1.5 },
+    glass: { id: "glass", label: "Glass", dmg: 15, maxHp: 1, reload: 2.0 },
     rose: { id: "rose", label: "Rose", dmg: 5, maxHp: 10, reload: 2.0, heal: 5, healCooldown: 0.5, radius: .75 },
+    tulip: { id: "tulip", label: "Tulip", dmg: 3, maxHp: 5, reload: 2.0, heal: 15, healCooldown: 1.5, radius: .85 },
     leaf: { id: "leaf", label: "Leaf", dmg: 16, maxHp: 13, reload: 1.8, hps: 2, radius: 1.15 },
+    starfish: { id: "starfish", label: "Starfish", dmg: 5, maxHp: 7, reload: 1.5, hps: 7 / 3 },
     maple: { id: "maple", label: "Maple", dmg: 16, maxHp: 13, reload: 1.8, hps: 2, radius: 1.15, playerSpeed: 0.75, buffReload: 5, radius: 1.2 },
     rock: { id: "rock", label: "Rock", dmg: 5, maxHp: 15, reload: 3.0, radius: 1.1 },
+    corn: { id: "corn", label: "Corn", dmg: 8, maxHp: 200, reload: 7.0, radius: 1.1 },
     rice: { id: "rice", label: "Rice", dmg: 5, maxHp: 1, reload: 0.000001, radius: .55, },
     stinger: { id: "stinger", label: "Stinger", dmg: 100, maxHp: 5, reload: 5, radius: .55, multi: [1, 1, 1, 1, 1, 3, 5, 5, 6], clumps: true, splitMultiDamage: true, },
+    dust: { id: "dust", label: "Dust", dmg: 39, maxHp: 5, reload: 0.8, radius: .35, multi: [2, 2, 2, 2, 3, 3, 3, 3, 3], clumps: true, splitMultiDamage: true, },
     sand: { id: "sand", label: "Sand", dmg: 5, maxHp: 1.25, reload: 1.5, radius: .5, multi: [4, 4, 4, 4, 4, 4, 4, 4, 4], clumps: true, splitMultiDamage: false, },
     poo: { id: "poo", label: "Poo", dmg: 1, maxHp: 8, reload: 4.0, aggroRangeMult: 0.10, unstackable: true },
     lentil: { id: "lentil", label: "Lentil", dmg: 12, maxHp: 15, reload: 2.0, petalAttractBonus: 0.017, radius: .95 },
     wing: { id: "wing", label: "Wing", dmg: 20, maxHp: 10, reload: 1.75, radius: 1.2 },
     powder: { id: "powder", label: "Powder", dmg: 5, maxHp: 10, reload: 2.0, playerSpeedBase: 0.5, playerSpeedGrowth: 1.1 },
+    mushroom: { id: "mushroom", label: "Mushroom", dmg: 5, maxHp: 10, reload: 2.0, poison: 5, poisonTime: 3 },
+    fang: { id: "fang", label: "Fang", dmg: 15, maxHp: 10, reload: 2.0 },
+    magnet: { id: "magnet", label: "Magnet", dmg: 1, maxHp: 30, reload: 1.5, unstackable: true },
     faster: {
         id: "faster",
         label: "Faster",
@@ -97,6 +129,14 @@ const PetalTypes = {
         reload: 1.5,
         isDroppable: true,
     },
+    pickaxe: {
+        id: "pickaxe",
+        label: "Pickaxe",
+        dmg: 35,
+        maxHp: 20,
+        reload: 1.5,
+        radius: 2,
+    },
     yinYang: {
         id: "yinYang",
         label: "Yin Yang",
@@ -135,7 +175,7 @@ const PetalTypes = {
     },
     beetleEgg: {
         id: "beetleEgg",
-        label: "Beetle Egg",
+        label: "Egg",
         dmg: 1,
         maxHp: Number.MIN_VALUE,
         reload: 1.0,
@@ -158,6 +198,20 @@ const PetalTypes = {
         deathSummonFaction: "owner",
         deathSummonBehavior: "hostile"
     },
+    jellyfishEgg: {
+        id: "jellyfishEgg",
+        label: "Eggs",
+        dmg: 1,
+        maxHp: Number.MIN_VALUE,
+        reload: 1.0,
+        multi: [3, 3, 3, 3, 2, 2, 2, 2, 2],
+        clumps: false,
+        splitMultiDamage: true,
+        deathSummonType: "jellyfish",
+        deathSummonRarityOffset: -1,
+        deathSummonFaction: "owner",
+        deathSummonBehavior: "hostile"
+    },
     hornetEgg: {
         id: "hornetEgg",
         label: "Eggs",
@@ -171,6 +225,19 @@ const PetalTypes = {
         deathSummonRarityOffset: -1,
         deathSummonFaction: "owner",
         deathSummonBehavior: "hostile"
+    },
+    mysteriousStick: {
+        id: "mysteriousStick",
+        label: "Stick",
+        dmg: 0,
+        maxHp: Number.MIN_VALUE,
+        multi: [4, 4, 4, 4, 4, 4, 4, 4, 4],
+        clumps: false,
+        reload: 1.0,
+        deathSummonType: "sandstorm",
+        deathSummonRarityOffset: -1,
+        deathSummonFaction: "owner",
+        deathSummonBehavior: "neutral"
     },
     georgeEgg: {
         id: "georgeEgg",
@@ -190,7 +257,7 @@ const PetalTypes = {
         id: "orange",
         label: "Oranges",
         dmg: 8,
-        maxHp: 20/3,
+        maxHp: 20 / 3,
         reload: 0.5,
         multi: [3, 3, 3, 3, 3, 3, 3, 3, 3],
         clumps: true,
@@ -257,15 +324,35 @@ const PetalTypes = {
         mutli: [0, 0, 0, 0, 0, 0, 0, 0],
         unstackable: true
     },
+    cutter: {
+        id: "cutter",
+        label: "Cutter",
+
+        dmg: 0,
+        maxHp: 0,
+        reload: 0,
+        noPetalBody: true,
+        mutli: [0, 0, 0, 0, 0, 0, 0, 0],
+        unstackable: true
+    },
+    sponge: {
+        id: "sponge",
+        label: "Sponge",
+        dmg: 0,
+        maxHp: 10,
+        reload: 2.0,
+        radius: 0.9,
+        immuneToMobDamage: true,
+        absorbsDamage: true,
+        unstackable: true
+    },
     god: {
         id: "god",
         label: "God",
         dmg: 10000000000000,
         maxHp: 10000000000000,
         reload: 0.05,
-        maxHpBonus: 1000,
-        playerSpeed: 5,
-        speedIncrease: .5
+        maxHpBonus: 1000, playerSpeedBase: 0.5, playerSpeedGrowth: 1.1
     }
 };
 
@@ -323,7 +410,7 @@ const MobTypes = {
         behavior: "neutral",
         aggroType: "chase",
         idleType: "wander",
-        drops: ["leaf"],
+        drops: ["leaf", "corn"],
         mass: 0.1,
     },
     antGuard: {
@@ -337,7 +424,7 @@ const MobTypes = {
         behavior: "hostile",
         aggroType: "chase",
         idleType: "wander",
-        drops: ["glass", "faster"],
+        drops: ["glass", "faster", "wing"],
         mass: 0.1,
     },
     stinkbug: {
@@ -391,8 +478,38 @@ const MobTypes = {
         aggroType: "chase",
         idleType: "wander",
         aggroRange: 250,
-        drops: ["rice", "rose"],
+        drops: ["antEgg", "wing"],
         mass: 0.5,
+    },
+    digger: {
+        id: "digger",
+        label: "Digger",
+        radius: 37.5,
+        dmg: 30,
+        maxHp: 375,
+        speed: 220,
+        behavior: "hostile",
+        aggroType: "chase",
+        idleType: "wander",
+        aggroRange: 250,
+        drops: ["cutter"],
+        mass: 0.5,
+        faction: FACTION.PLAYER
+    },
+    tank: {
+        id: "tank",
+        label: "Tank",
+        radius: 20,
+        dmg: 15,
+        maxHp: 375,
+        speed: 230,
+        behavior: "hostile",
+        aggroType: "shootBullet",
+        idleType: "wander",
+        aggroRange: 250,
+        drops: ["poo"],
+        mass: 0.5,
+        faction: FACTION.PLAYER
     },
     antEgg: {
         id: "antEgg",
@@ -404,7 +521,7 @@ const MobTypes = {
         behavior: "passive",
         aggroType: "none",
         idleType: "none",
-        drops: ["rice", "rose"],
+        drops: ["antEgg", "leaf"],
         mass: 5,
     },
     antHole: {
@@ -436,9 +553,23 @@ const MobTypes = {
         behavior: "passive",
         aggroType: "none",
         idleType: "none",
-        drops: ["rock"],
+        drops: ["rock", "heavy"],
         mass: 10,
         sizeVary: true,
+    },
+    barrel: {
+        id: "barrel",
+        label: "Barrel",
+        radius: 15,
+        dmg: 5,
+        maxHp: 50,
+        speed: 0,
+        behavior: "passive",
+        aggroType: "none",
+        idleType: "none",
+        drops: ["rock"],
+        mass: 10,
+        faction: FACTION.MECH
     },
     bubble: {
         id: "bubble",
@@ -519,7 +650,7 @@ const MobTypes = {
         behavior: "passive",
         aggroType: "chase",
         idleType: "wanderSine",
-        drops: ["sand"],
+        drops: ["sand", "glass", "mysteriousStick"],
         mass: 0.1,
         sizeVary: true,
     },
@@ -549,7 +680,7 @@ const MobTypes = {
         idleType: "wander",
         aggroRange: 170,
         mass: 0.5,
-        drops: ["rock", "rose", "beetleEgg"]
+        drops: ["rock", "mandible", "beetleEgg"]
     },
     mechaBeetle: {
         id: "mechaBeetle",
@@ -608,6 +739,19 @@ const MobTypes = {
         mass: 0.5,
         drops: ["light", "rose", "yinYang"]
     },
+    ladybug_dark: {
+        id: "ladybug_dark",
+        label: "Ladybug",
+        radius: 18,
+        dmg: 10,
+        maxHp: 50,
+        speed: 220,
+        behavior: "neutral",
+        aggroType: "chase",
+        idleType: "wander",
+        mass: 0.5,
+        drops: ["maple", "rose", "yinYang"]
+    },
     aphid: {
         id: "aphid",
         label: "Aphid",
@@ -661,6 +805,19 @@ const MobTypes = {
         mass: 0.5,
         drops: ["rice", "rose"]
     },
+    dragonfly: {
+        id: "dragonfly",
+        label: "Dragonfly",
+        radius: 18,
+        dmg: 16,
+        maxHp: 68.5,
+        speed: 220,
+        behavior: "neutral",
+        aggroType: "chaseSine",
+        idleType: "wanderSineFast",
+        mass: 0.875,
+        drops: ["wing", "maple"]
+    },
     centipede: {
         id: "centipede",
         label: "Centipede",
@@ -671,6 +828,21 @@ const MobTypes = {
         behavior: "neutral",
         aggroType: "chase",
         idleType: "wander",
+        drops: ["leaf"],
+        mass: 0.5,
+        length: 10
+    },
+    centipede_evil: {
+        id: "centipede_evil",
+        label: "Centipede",
+        radius: 20,
+        dmg: 8,
+        maxHp: 18,
+        speed: 220,
+        behavior: "hostile",
+        aggroType: "chase",
+        idleType: "wander",
+        aggroRange: 200,
         drops: ["leaf"],
         mass: 0.5,
         length: 10
@@ -732,6 +904,34 @@ const MobTypes = {
         drops: ["missile", "orange", "antennae"],
         mass: 0.5,
     },
+    yellowjacket: {
+        id: "yellowjacket",
+        label: "Yellowjacket",
+        radius: 10,
+        dmg: 10,
+        maxHp: 45,
+        speed: 220,
+        behavior: "hostile",
+        aggroType: "shootMissile",
+        idleType: "wander",
+        aggroRange: 500,
+        drops: ["missile", "orange", "antennae"],
+        mass: 0.35,
+    },
+    hornet_miner: {
+        id: "hornet_miner",
+        label: "Hornet",
+        radius: 18,
+        dmg: 20,
+        maxHp: 55,
+        speed: 232.5,
+        behavior: "hostile",
+        aggroType: "shootPickaxe",
+        idleType: "wander",
+        aggroRange: 200,
+        drops: ["pickaxe", "orange", "antennae"],
+        mass: 0.5,
+    },
     jellyfish: {
         id: "jellyfish",
         label: "Jellyfish",
@@ -743,7 +943,7 @@ const MobTypes = {
         aggroType: "chase",
         idleType: "wanderSineSlow",
         aggroRange: 300,
-        drops: ["rice", "rose", "landmine"],
+        drops: ["jellyfish"],
         mass: 0.15,
         lightning: {
             cooldownByRarity: [3.33, 3.33, 3.33, 2.89, 2.89, 2.89, 2.44, 2.44, 2.44],
@@ -791,7 +991,7 @@ const MobTypes = {
         aggroType: "shootMissile",
         idleType: "wander",
         aggroRange: 200,
-        drops: ["rice", "rose"],
+        drops: ["missile", "stinger", "antennae"],
         mass: 0.5,
     },
     wasp_hel: {
@@ -850,24 +1050,17 @@ const MobTypes = {
         drops: ["stinger", "pollen"],
         mass: 0.35,
     },
-    elephant: {
-        id: "elephant",
-        label: "Elephant",
-        radius: 35,
-        dmg: 38,
-        maxHp: 320,
-        speed: 130,
-        behavior: "neutral",
-        aggroType: "chaseRapidClose",
-        idleType: "wander",
-        aggroRange: 260,
-        mass: 4,
-        drops: ["rice", "rock"],
-        aiTurnSharpness: 10,
-        aiAccelSharpness: 8,
-        stompDamageMult: 1.4,
-        stompRange: 80,
-        stompCd: 3.0
+    beeLarvae: {
+        id: "beeLarvae",
+        label: "Bee Larvae",
+        radius: 15,
+        dmg: 15,
+        maxHp: 35,
+        speed: 150,
+        behavior: "passive",
+        idleType: "wanderSineSlow",
+        drops: ["dust", "pollen"],
+        mass: 0.2,
     },
     beeEgg: {
         id: "beeEgg",
@@ -920,7 +1113,7 @@ const MobTypes = {
         aggroType: "chaseRapidClose",
         idleType: "wanderSine",
         aggroRange: 250,
-        mass: 0.5,
+        mass: 0.5, poison: 5, poisonTime: 3,
         drops: ["rice", "rose", "pincer"]
     },
     starfish: {
@@ -935,7 +1128,7 @@ const MobTypes = {
         idleType: "spin",
         aggroRange: 250,
         mass: 0.5,
-        drops: ["rice", "rose", "pincer"]
+        drops: ["starfish", "sand"]
     },
     pillbug: {
         id: "pillbug",
@@ -990,7 +1183,7 @@ const MobTypes = {
         idleType: "wander",
         aggroRange: 240,
         mass: 0.08,
-        drops: ["rice", "rock"]
+        drops: ["dust", "rice"]
     },
     roach: {
         id: "roach",
@@ -1003,7 +1196,20 @@ const MobTypes = {
         aggroType: "hpChase",
         idleType: "wander",
         mass: 0.08,
-        drops: ["rice", "rock"]
+        drops: ["antennae"]
+    },
+    rat: {
+        id: "rat",
+        label: "Rat",
+        radius: 18.5,
+        dmg: 40,
+        maxHp: 90,
+        speed: 400,
+        behavior: "neutral",
+        aggroType: "chase",
+        idleType: "wander",
+        mass: 0.08,
+        drops: Object.keys(PetalTypes)
     },
     mosquito: {
         id: "mosquito",
@@ -1058,7 +1264,7 @@ const MobTypes = {
         idleType: "wanderSine",
         aggroRange: 230,
         mass: 0.35,
-        drops: ["rice", "rose"],
+        drops: ["fang", "faster"],
 
         // Rope-link body config.
         ropeBody: true,
@@ -1100,7 +1306,34 @@ const MobTypes = {
         idleType: "none",
         mass: 2,
         drops: ["rice", "rose"]
-    }
+    },
+    mayfly: {
+        id: "mayfly",
+        label: "Mayfly",
+        radius: 15,
+        dmg: 15,
+        maxHp: 120,
+        speed: 220,
+        behavior: "neutral",
+        aggroType: "chaseSine",
+        idleType: "wanderSine",
+        mass: 3,
+        drops: ["wing", "tulip", "mandible"]
+    },
+    lilypad: {
+        id: "lilypad",
+        label: "Lilypad",
+        radius: 22,
+        dmg: 10,
+        maxHp: 30,
+        speed: 0,
+        behavior: "passive",
+        aggroType: "none",
+        idleType: "none",
+        mass: 0.5,
+        drops: ["leaf"],
+        sizeVary: true,
+    },
 };
 
 const MobObjectTypes = {
@@ -1115,6 +1348,17 @@ const MobObjectTypes = {
         homing: false,
         turnRate: 8.0
     },
+    pickaxe: {
+        id: "pickaxe",
+        label: "Pickaxe",
+        baseDmg: 25,
+        baseHp: 10,
+        radius: 15,
+        speed: 500,
+        life: 100,
+        homing: false,
+        turnRate: 8.0
+    },
     dandelionMissile: {
         id: "dandelionMissile",
         label: "Seed",
@@ -1122,6 +1366,17 @@ const MobObjectTypes = {
         baseHp: 15,
         radius: 7,
         speed: 300,
+        life: 2.5,
+        homing: false,
+        turnRate: 0
+    },
+    bullet: {
+        id: "bullet",
+        label: "Bullet",
+        baseDmg: 35,
+        baseHp: 5,
+        radius: 6.6,
+        speed: 500,
         life: 2.5,
         homing: false,
         turnRate: 0
@@ -1139,4 +1394,6 @@ module.exports = {
     hpScaling,
     MobTypes,
     MobObjectTypes
+    ,
+    TALENT_CONFIG
 };
