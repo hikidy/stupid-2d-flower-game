@@ -8,10 +8,12 @@ const path = require("path");
 const { PETAL, PETAL_RARITY, PETAL_RARITY_SCALE, PetalTypes, MOB, FACTION, sizeScaling, hpScaling, MobTypes, MobObjectTypes, TALENT_CONFIG } = require("./staticdata");
 
 const PORT = process.env.PORT || 3000;
+const MAP_FILE = process.env.MAP_FILE || "maps/garden.tmj";
 
 // -------------------- Game Config --------------------
 const TICK_RATE = 20;
 const DT = 1 / TICK_RATE;
+const PLAYER_MOVEMENT_RESPONSE = 14;
 
 const WORLD = { w: 2000, h: 2000 };
 
@@ -125,7 +127,18 @@ function getPlayerPetalPickupRadiusBonus(player) {
     return 20 * Math.pow(1.5, rarity);
 }
 
-function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time = 0, ownerPlayer = null) {
+
+function getMultiPetalPositions(
+    cx,
+    cy,
+    angle,
+    type,
+    rarity,
+    slotIndex = 0,
+    time = 0,
+    ownerPlayer = null,
+    petal = null
+) {
     const amount = resolvePetalMultiCount(type, rarity, ownerPlayer);
     const clumps = resolvePetalClumps(type, rarity, ownerPlayer);
 
@@ -150,6 +163,23 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
     const out = [];
     const r = getPetalRadius(type, rarity);
 
+    const subWobbles = petal
+        ? syncPetalSubWobbles(petal, amount)
+        : [];
+
+    const makeSubPetalPosition = (x, y, index) => {
+        const attracted = ownerPlayer
+            ? applyPetalMobAttraction(ownerPlayer, x, y)
+            : { x, y };
+
+        const wobble = getPetalWobbleOffset(subWobbles[index], time);
+
+        return {
+            x: attracted.x + wobble.x,
+            y: attracted.y + wobble.y
+        };
+    };
+
     if (!clumps && ownerPlayer) {
         const moonRock = getMoonRockOrbitCenter(ownerPlayer);
         const hasMoonRock = moonRock.slot >= 0;
@@ -166,18 +196,28 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
         const info = layout[slotIndex];
 
         if (!info) {
-            return [{ x: cx, y: cy, index: 0, angle }];
+            const fallback = makeSubPetalPosition(cx, cy, 0);
+            return [{ ...fallback, index: 0, angle }];
         }
 
         for (let i = 0; i < amount; i++) {
             const virtualIndex = info.start + i;
             const isExtended = ownerPlayer.petalRadius > PETAL_EXTEND.baseRadius + 0.1;
-            const p = getVirtualPetalPos(ownerPlayer, virtualIndex, total, type, isExtended, orbitCenter, orbitRadius);
-            const wobble = getMultiPetalWobble(slotIndex, i, time, r);
+
+            const p = getVirtualPetalPos(
+                ownerPlayer,
+                virtualIndex,
+                total,
+                type,
+                isExtended,
+                orbitCenter,
+                orbitRadius
+            );
+
+            const position = makeSubPetalPosition(p.x, p.y, i);
 
             out.push({
-                x: p.x + wobble.x,
-                y: p.y + wobble.y,
+                ...position,
                 index: i,
                 angle: p.angle
             });
@@ -191,11 +231,14 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
 
     for (let i = 0; i < amount; i++) {
         const a = baseAngle + (i / amount) * Math.PI * 2;
-        const wobble = getMultiPetalWobble(slotIndex, i, time, r);
+
+        const baseX = cx + Math.cos(a) * spacing;
+        const baseY = cy + Math.sin(a) * spacing;
+
+        const position = makeSubPetalPosition(baseX, baseY, i);
 
         out.push({
-            x: cx + Math.cos(a) * spacing + wobble.x,
-            y: cy + Math.sin(a) * spacing + wobble.y,
+            ...position,
             index: i,
             angle: a
         });
@@ -204,12 +247,28 @@ function getMultiPetalPositions(cx, cy, angle, type, rarity, slotIndex = 0, time
     return out;
 }
 
+function syncPetalSubWobbles(petal, amount) {
+    if (!petal) return [];
+
+    if (!Array.isArray(petal.multiWobbles)) {
+        petal.multiWobbles = [];
+    }
+
+    while (petal.multiWobbles.length < amount) {
+        petal.multiWobbles.push(makePetalWobbleState());
+    }
+
+    petal.multiWobbles.length = amount;
+    return petal.multiWobbles;
+}
+
 function syncPetalBodies(player, slotIndex, petal, type) {
     if (!player || !petal || !type) return [];
 
     syncPetalMultiState(petal, player);
 
     const amount = resolvePetalMultiCount(type, petal.rarity, player);
+    syncPetalSubWobbles(petal, amount);
 
     if (!Array.isArray(petal.multiBodies)) {
         petal.multiBodies = [];
@@ -267,20 +326,25 @@ function getPetalBodyPositions(player, slotIndex, petal, type) {
     return bodies;
 }
 
-function getMultiPetalWobble(slotIndex, subIndex, time, radius) {
-    // Stable per-subpetal seeds.
-    // Not random every frame, because that would look like the petal is having a medical emergency.
-    const seed = (slotIndex + 1) * 92821 + (subIndex + 1) * 68917;
-
-    const phase1 = (seed % 6283) / 1000;
-    const phase2 = ((seed * 7) % 6283) / 1000;
-
-    const amp = radius * 0.35;
+function getPetalWobbleOffset(wobble, time = 0) {
+    if (!wobble) return { x: 0, y: 0 };
 
     return {
-        x: Math.sin(time * 3.1 + phase1) * amp + Math.sin(time * 5.7 + phase2) * amp * 0.45,
-        y: Math.cos(time * 2.8 + phase2) * amp + Math.cos(time * 4.9 + phase1) * amp * 0.45
+        x:
+            Math.sin(time * wobble.fx + wobble.phx) * wobble.ax +
+            Math.sin(time * wobble.fx2 + wobble.phx2) * wobble.ax2,
+
+        y:
+            Math.cos(time * wobble.fy + wobble.phy) * wobble.ay +
+            Math.cos(time * wobble.fy2 + wobble.phy2) * wobble.ay2
     };
+}
+
+function getPetalSlotWobble(player, slotIndex, time = player?.time ?? 0) {
+    return getPetalWobbleOffset(
+        player?.petalWobble?.[slotIndex],
+        time
+    );
 }
 
 function getPetalSpinAngle(slotIndex, subIndex, time, type, rarity) {
@@ -309,6 +373,8 @@ const PETAL_EXTEND = {
 
 // global mob density (mobs per world pixel)
 const MOB_DENSITY = 1 / 125000;
+const MOB_DENSITY_MIN_PER_TILE = 0.1875;
+const MOB_DENSITY_MAX_PER_TILE = 0.25;
 let MAX_MOBS = Math.max(100, Math.round(WORLD.w * WORLD.h * MOB_DENSITY * 0.5));
 const PICKUP_LIFETIME = 15; // seconds
 
@@ -391,6 +457,25 @@ const PETAL_WOBBLE = {
     freq2Max: 5.0
 };
 
+function makePetalWobbleState() {
+    return {
+        ax: randf(PETAL_WOBBLE.ampMin, PETAL_WOBBLE.ampMax),
+        ay: randf(PETAL_WOBBLE.ampMin, PETAL_WOBBLE.ampMax),
+        ax2: randf(PETAL_WOBBLE.amp2Min, PETAL_WOBBLE.amp2Max),
+        ay2: randf(PETAL_WOBBLE.amp2Min, PETAL_WOBBLE.amp2Max),
+
+        fx: randf(PETAL_WOBBLE.freqMin, PETAL_WOBBLE.freqMax) * Math.PI * 2,
+        fy: randf(PETAL_WOBBLE.freqMin, PETAL_WOBBLE.freqMax) * Math.PI * 2,
+        fx2: randf(PETAL_WOBBLE.freq2Min, PETAL_WOBBLE.freq2Max) * Math.PI * 2,
+        fy2: randf(PETAL_WOBBLE.freq2Min, PETAL_WOBBLE.freq2Max) * Math.PI * 2,
+
+        phx: randf(0, Math.PI * 2),
+        phy: randf(0, Math.PI * 2),
+        phx2: randf(0, Math.PI * 2),
+        phy2: randf(0, Math.PI * 2)
+    };
+}
+
 const MOON_ROCK_FOLLOW = {
     stiffness: 28,
     damping: 12,
@@ -447,7 +532,7 @@ function rollDropRarityFromMob(mobRarity) {
     const base = clamp(mobRarity | 0, 0, cap);
 
     const SUPER_RARITY = 7;
-    const ownRarityChance = Math.pow(0.5, base);
+    const ownRarityChance = Math.pow(0.4175, base);
 
     if (base <= 0) return 0;
 
@@ -483,12 +568,20 @@ function resolvePetalMultiCount(type, rarity, ownerPlayer) {
         baseCount = 1;
     }
 
-    // Apply duplicator talent (additive for rarities, -1 flag handled elsewhere)
+    // Apply duplicator talent.
     try {
-        const rank = ownerPlayer?.talents?.duplicator ?? 0;
+        const rank = Math.max(0, Math.floor(Number(ownerPlayer?.talents?.duplicator) || 0));
         const index = rank > 0 ? rank - 1 : -1;
-        const inc = Number.isFinite(index) && index >= 0 ? (TALENT_CONFIG.duplicatorMultiIncrease?.[index] ?? 0) : 0;
-        if (inc > 0) baseCount += inc;
+        const inc = index >= 0
+            ? (TALENT_CONFIG.duplicatorMultiIncrease?.[index] ?? 0)
+            : 0;
+
+        // Highest rank doubles ANY unstackable petal.
+        if (rank >= PETAL_RARITY.max && !type?.unstackable && slotIndex === 0) {
+            baseCount *= 2;
+        } else if (inc > 0 && baseCount >= 2) {
+            baseCount += inc;
+        }
     } catch (e) {
         // ignore
     }
@@ -510,6 +603,23 @@ function getPetalMultiDamage(petal, type) {
     return petal.dmg;
 }
 
+function getPetalContactDamage(petal, type, target, baseDamage) {
+    if (
+        petal?.typeId === "mandible" &&
+        target?.type !== undefined &&
+        Number.isFinite(target.hp) &&
+        Number.isFinite(target.maxHp) &&
+        target.maxHp > 0
+    ) {
+        const hpPct = clamp(target.hp / target.maxHp, 0, 1);
+        const missingHpBonus = 1 - hpPct;
+        const scale = type?.missingHpDamageScale ?? 1;
+        return baseDamage * (1 + missingHpBonus * scale);
+    }
+
+    return baseDamage;
+}
+
 function getPetalSlotAmount(player, slotIndex) {
     const petal = player?.petals?.[slotIndex];
     if (!petal) return 0;
@@ -517,19 +627,7 @@ function getPetalSlotAmount(player, slotIndex) {
     const type = PetalTypes[petal.typeId];
     if (!type || type.noPetalBody) return 0;
 
-    let amount = resolvePetalMultiCount(type, petal.rarity, player);
-
-    // Special duplicator highest-rarity behavior: duplicate first equipped slot
-    try {
-        const dupRank = player?.talents?.duplicator ?? 0;
-        const dupIndex = dupRank > 0 ? dupRank - 1 : -1;
-        const dupFlag = Number.isFinite(dupIndex) && dupIndex >= 0
-            ? (TALENT_CONFIG.duplicatorMultiIncrease?.[dupIndex] ?? 0)
-            : 0;
-        if (dupFlag === -1 && slotIndex === 0) {
-            amount = amount * 2;
-        }
-    } catch (e) {}
+    const amount = resolvePetalMultiCount(type, petal.rarity, player);
 
     // Clumped multis occupy one orbit slot.
     // Spread multis occupy one slot per subpetal.
@@ -708,12 +806,13 @@ function getPlayerMaxPetalReach(player) {
 function getPetalReloadTime(type, rarity, player) {
     const base = Number.isFinite(type?.reload) ? type.reload : 1;
     const r = clampPetalRarity(rarity);
+    const mapleMultiplier = getPetalStatMultiplier(player);
+    const applyMapleReloadBonus = (reloadTime) => Math.max(0, reloadTime / mapleMultiplier);
 
     // Exact per-rarity reloads:
     // reloadByRarity: [R0, R1, R2, ...]
     if (Array.isArray(type?.reloadByRarity)) {
-        return Math.max(
-            0,
+        return applyMapleReloadBonus(
             type.reloadByRarity[r] ?? type.reloadByRarity[type.reloadByRarity.length - 1] ?? base
         );
     }
@@ -722,18 +821,18 @@ function getPetalReloadTime(type, rarity, player) {
     // reloadScaling: [1, 0.9, 0.8, ...]
     if (Array.isArray(type?.reloadScaling)) {
         const mult = type.reloadScaling[r] ?? type.reloadScaling[type.reloadScaling.length - 1] ?? 1;
-        return Math.max(0, base * mult);
+        return applyMapleReloadBonus(base * mult);
     }
 
     // Simple exponential multiplier:
     // reloadScalePerRarity: 0.85 means each rarity makes reload 15% shorter
     if (Number.isFinite(type?.reloadScalePerRarity)) {
-        return Math.max(0, base * Math.pow(type.reloadScalePerRarity, r));
+        return applyMapleReloadBonus(base * Math.pow(type.reloadScalePerRarity, r));
     }
 
     // Old flag, still supported.
     if (type?.reloadHalvesByRarity) {
-        return Math.max(0, base * Math.pow(0.5, r));
+        return applyMapleReloadBonus(base * Math.pow(0.5, r));
     }
 
     let result = Math.max(0, base);
@@ -748,14 +847,15 @@ function getPetalReloadTime(type, rarity, player) {
         // ignore
     }
 
-    return result;
+    return applyMapleReloadBonus(result);
 }
 
 function getPetalMaxHp(type, rarity, ownerPlayer) {
     const base = type?.maxHp ?? 1;
+    const mapleMultiplier = getPetalStatMultiplier(ownerPlayer);
 
     if (type?.fixedMaxHp) {
-        return base;
+        return base * mapleMultiplier;
     }
 
     let result = base * petalStatScale(rarity);
@@ -770,7 +870,7 @@ function getPetalMaxHp(type, rarity, ownerPlayer) {
         // ignore
     }
 
-    return result;
+    return result * mapleMultiplier;
 }
 
 function getPetalRadius(type, rarity) {
@@ -872,7 +972,7 @@ function getMoonRockOrbitCenter(player) {
 const MobTypeList = Object.values(MobTypes);
 // -------------------- Mob Object Types (projectiles, etc.) --------------------
 let nextMobObjectId = 1;
-const mobObjects = [];
+let mobObjects = [];
 class MobObject {
     constructor(type, rarity, x, y, angle, targetPlayerId, ownerMobId) {
         this.id = nextMobObjectId++;
@@ -927,7 +1027,11 @@ class MobObject {
             t = playersById.get(this.targetPlayerId) || mobById.get(this.targetPlayerId) || null;
         }
         if (t) {
-            const desired = leadAngle(this.x, this.y, t.x, t.y, t.vx || 0, t.vy || 0, this.speed);
+            // Aim directly at the target's CURRENT position.
+            const desired = Math.atan2(
+                t.y - this.y,
+                t.x - this.x
+            );
 
             if (this.homing) {
                 let d = (desired - this.angle) % (Math.PI * 2);
@@ -955,8 +1059,10 @@ class MobObject {
 }
 // -------------------- Map & Spawn Zones --------------------
 let currentMapData = null;
-const mobSpawnZones = [];
-const spawnObjects = []; // objects used for player spawn points
+let mobSpawnZones = [];
+let mobRarityZones = [];
+let mobSpawnIntersections = [];
+let spawnObjects = []; // objects used for player spawn points
 let wallTiles = null; // { width, height, tilewidth, tileheight, data[] }
 
 function getMobLightningConfig(mob) {
@@ -1070,7 +1176,7 @@ function findNearestEnemyInGrid(self, grid, cellSize, range) {
     return best;
 }
 
-function findNearestEnemyMobForSummon(summon, range) {
+function findNearestEnemyMobForSummon(summon, range, allowOtherPlayerSummons = false) {
     if (!summon || summon.hp <= 0) return null;
 
     const range2 = range * range;
@@ -1079,8 +1185,13 @@ function findNearestEnemyMobForSummon(summon, range) {
 
     for (const mob of mobsArr) {
         if (!mob || mob === summon || mob.hp <= 0) continue;
-        if (mob.isPetalSummon) continue;
-        if (!canDamageFaction(summon.faction, mob.faction)) continue;
+        if (mob.isPetalSummon) {
+            if (!allowOtherPlayerSummons || mob.ownerPlayerId === summon.ownerPlayerId) continue;
+            const otherOwner = players.get(mob.ownerPlayerId);
+            if (!otherOwner || otherOwner.hp <= 0) continue;
+        } else if (!canDamageFaction(summon.faction, mob.faction)) {
+            continue;
+        }
 
         const d2 = dist2(summon.x, summon.y, mob.x, mob.y);
 
@@ -1178,6 +1289,40 @@ function parseSpawnObjects(map) {
     return spawns;
 }
 
+function getObjectProperty(obj, name) {
+    return obj.properties?.find(property => property.name === name)?.value;
+}
+
+function parseMapPortals(map) {
+    const portals = [];
+    if (!map.layers) return portals;
+
+    for (const layer of map.layers) {
+        if (layer.type !== "objectgroup") continue;
+
+        for (const obj of layer.objects || []) {
+            const destination = getObjectProperty(obj, "to");
+            if (typeof destination !== "string" || !destination.trim()) continue;
+
+            const configuredRadius = Number(getObjectProperty(obj, "radius"));
+            const radius = Number.isFinite(configuredRadius) && configuredRadius > 0
+                ? configuredRadius
+                : 50;
+
+            portals.push({
+                id: obj.id,
+                x: (obj.x || 0) + (layer.offsetx || 0) + (layer.x || 0) * (map.tilewidth || 0),
+                y: (obj.y || 0) + (layer.offsety || 0) + (layer.y || 0) * (map.tileheight || 0),
+                radius,
+                to: path.basename(destination.replace(/\\/g, "/")),
+                destinationId: path.basename(destination.replace(/\\/g, "/")).toLowerCase()
+            });
+        }
+    }
+
+    return portals;
+}
+
 function getRandomSpawnPoint() {
     if (spawnObjects.length === 0) {
         console.warn("No player spawn objects found. Using random fallback.");
@@ -1218,13 +1363,14 @@ function getRandomSpawnPoint() {
     };
 }
 
-function loadMap(filename) {
+function loadMap(filename, quiet = false) {
     const fp = path.join(__dirname, filename);
     const raw = fs.readFileSync(fp, "utf8");
     const map = JSON.parse(raw);
 
     // Parse map-level properties.
     map.biome = "garden";
+    map.useLegacy = false;
     if (Array.isArray(map.properties)) {
         for (const prop of map.properties) {
             if (prop && prop.name === "biome") {
@@ -1232,7 +1378,8 @@ function loadMap(filename) {
                 if (value) {
                     map.biome = value;
                 }
-                break;
+            } else if (prop && prop.name === "useLegacy") {
+                map.useLegacy = prop.value === true || String(prop.value).toLowerCase() === "true";
             }
         }
     }
@@ -1241,13 +1388,12 @@ function loadMap(filename) {
     if (map.width && map.height && map.tilewidth && map.tileheight) {
         WORLD.w = map.width * map.tilewidth;
         WORLD.h = map.height * map.tileheight;
-        console.log("World size set to", WORLD.w, WORLD.h);
+        if (!quiet) console.log("World size set to", WORLD.w, WORLD.h);
     }
 
     // Then parse spawn objects.
-    spawnObjects.length = 0;
-    spawnObjects.push(...parseSpawnObjects(map));
-    console.log("Loaded player spawns:", spawnObjects);
+    spawnObjects = parseSpawnObjects(map);
+    if (!quiet) console.log("Loaded player spawns:", spawnObjects);
 
     // Extract wall layer.
     wallTiles = null;
@@ -1325,8 +1471,12 @@ function parseMobSpawnZones(map) {
                 const [id, w] = entry.split(",");
                 weights.push({ id, weight: parseFloat(w) });
             }
-            const rarity = parseFloat(rarityVal) || 0;
-            const maxMobs = maxMobsVal ? parseInt(maxMobsVal, 10) : 25;
+            const rarity = rarityVal == null
+                ? (map.useLegacy ? 0 : null)
+                : (parseFloat(rarityVal) || 0);
+            const maxMobs = map.useLegacy
+                ? (maxMobsVal ? parseInt(maxMobsVal, 10) : 25)
+                : (maxMobsVal == null ? null : parseInt(maxMobsVal, 10));
             zones.push({
                 polygon: (obj.polygon || []).map(p => ({ x: p.x, y: p.y })),
                 offsetX: obj.x || 0,
@@ -1334,6 +1484,28 @@ function parseMobSpawnZones(map) {
                 weights,
                 rarity,
                 maxMobs
+            });
+        }
+    }
+    return zones;
+}
+
+function parseMobRarityZones(map) {
+    if (map.useLegacy || !map.layers) return [];
+
+    const zones = [];
+    for (const layer of map.layers) {
+        if (layer.type !== "objectgroup") continue;
+        for (const obj of layer.objects || []) {
+            const rarityProp = (obj.properties || []).find(prop => prop.name === "rarity");
+            const rarity = Number.parseFloat(rarityProp?.value);
+            if (!Number.isFinite(rarity) || !Array.isArray(obj.polygon) || obj.polygon.length < 3) continue;
+
+            zones.push({
+                polygon: obj.polygon.map(point => ({ x: point.x, y: point.y })),
+                offsetX: obj.x || 0,
+                offsetY: obj.y || 0,
+                rarity
             });
         }
     }
@@ -1370,6 +1542,65 @@ function randomPointInPolygon(poly, offsetX = 0, offsetY = 0) {
     return { x: poly[0].x + offsetX, y: poly[0].y + offsetY };
 }
 
+function estimateMobSpawnIntersectionArea(zone, rarityZone, samples = 12000) {
+    const sampleZone = getPolygonBoundsArea(zone) <= getPolygonBoundsArea(rarityZone)
+        ? zone
+        : rarityZone;
+    const otherZone = sampleZone === zone ? rarityZone : zone;
+    const points = sampleZone.polygon;
+    if (points.length < 3) return 0;
+
+    const minX = Math.min(...points.map(point => point.x)) + sampleZone.offsetX;
+    const minY = Math.min(...points.map(point => point.y)) + sampleZone.offsetY;
+    const maxX = Math.max(...points.map(point => point.x)) + sampleZone.offsetX;
+    const maxY = Math.max(...points.map(point => point.y)) + sampleZone.offsetY;
+    const boundsArea = (maxX - minX) * (maxY - minY);
+    if (boundsArea <= 0) return 0;
+
+    let overlapSamples = 0;
+    for (let i = 0; i < samples; i++) {
+        const x = randf(minX, maxX);
+        const y = randf(minY, maxY);
+        if (isPointInZone(x, y, sampleZone) && isPointInZone(x, y, otherZone)) {
+            overlapSamples++;
+        }
+    }
+
+    return boundsArea * overlapSamples / samples;
+}
+
+function getMobDensityForRarity(rarity) {
+    const maxRarity = Math.max(1, sizeScaling.length - 1);
+    const rarityProgress = clamp((Number(rarity) || 0) / maxRarity, 0, 1);
+    return MOB_DENSITY_MIN_PER_TILE +
+        (MOB_DENSITY_MAX_PER_TILE - MOB_DENSITY_MIN_PER_TILE) * rarityProgress;
+}
+
+function createMobSpawnIntersections(spawnZones, rarityZones, map) {
+    const tileArea = Math.max(1, (map.tilewidth || 1) * (map.tileheight || 1));
+    const intersections = [];
+
+    for (const zone of spawnZones) {
+        for (const rarityZone of rarityZones) {
+            const area = estimateMobSpawnIntersectionArea(zone, rarityZone);
+            if (area <= 0) continue;
+
+            const tileCount = area / tileArea;
+            const density = getMobDensityForRarity(rarityZone.rarity);
+            intersections.push({
+                zone,
+                rarityZone,
+                area,
+                tileCount,
+                density,
+                maxMobs: Math.max(1, Math.floor(tileCount * density))
+            });
+        }
+    }
+
+    return intersections;
+}
+
 function chooseMobType(zone) {
     const total = zone.weights.reduce((s, w) => s + w.weight, 0);
     let r = randf(0, total);
@@ -1380,17 +1611,68 @@ function chooseMobType(zone) {
     return pick(MobTypeList);
 }
 
+const mapDefinitions = new Map();
 try {
-    currentMapData = loadMap("maps/antHell.tmj");
-    const zones = parseMobSpawnZones(currentMapData);
-    mobSpawnZones.push(...zones);
-    console.log("Loaded map with", zones.length, "spawn zones");
-    console.log("Loaded zone mob caps:", mobSpawnZones.map(z => z.maxMobs || 0));
-    const totalZoneCaps = mobSpawnZones.reduce((sum, zone) => sum + Math.max(0, zone.maxMobs || 0), 0);
-    MAX_MOBS = Math.max(100, totalZoneCaps + 200);
-    console.log("Global emergency mob ceiling set to", MAX_MOBS);
+    const configuredMapId = path.basename(MAP_FILE).toLowerCase();
+    const mapFiles = [
+        MAP_FILE,
+        ...fs.readdirSync(path.join(__dirname, "maps"), { withFileTypes: true })
+            .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".tmj"))
+            .filter(entry => entry.name.toLowerCase() !== configuredMapId)
+            .map(entry => path.join("maps", entry.name))
+    ];
+
+    for (const filename of mapFiles) {
+        const data = loadMap(filename, true);
+        const id = path.basename(filename).toLowerCase();
+        const zones = parseMobSpawnZones(data);
+        const rarityZones = parseMobRarityZones(data);
+        const intersections = createMobSpawnIntersections(zones, rarityZones, data);
+        const portals = parseMapPortals(data);
+        const totalZoneCaps = zones.reduce((sum, zone) => sum + Math.max(0, zone.maxMobs || 0), 0);
+        const totalIntersectionCaps = intersections.reduce((sum, intersection) => sum + intersection.maxMobs, 0);
+        const maxMobs = data.useLegacy
+            ? Math.max(100, totalZoneCaps + 200)
+            : Math.max(1, totalIntersectionCaps);
+
+        mapDefinitions.set(id, {
+            id,
+            filename,
+            data,
+            world: { w: WORLD.w, h: WORLD.h },
+            spawnObjects: spawnObjects.slice(),
+            wallTiles: wallTiles ? { ...wallTiles, data: wallTiles.data.slice() } : null,
+            portals,
+            mobSpawnZones: zones,
+            mobRarityZones: rarityZones,
+            mobSpawnIntersections: intersections,
+            maxMobs
+        });
+
+        if (portals.length > 0) {
+            console.log(`Loaded map ${filename} with ${portals.length} portal(s)`);
+        }
+    }
 } catch (e) {
-    console.error("Failed to load map:", e);
+    console.error("Failed to load maps:", e);
+}
+
+const initialMapDefinition =
+    mapDefinitions.get(path.basename(MAP_FILE).toLowerCase()) ||
+    mapDefinitions.get("gardenV3.tmj");
+
+if (initialMapDefinition) {
+    currentMapData = initialMapDefinition.data;
+    WORLD.w = initialMapDefinition.world.w;
+    WORLD.h = initialMapDefinition.world.h;
+    spawnObjects = initialMapDefinition.spawnObjects;
+    wallTiles = initialMapDefinition.wallTiles;
+    mobSpawnZones = initialMapDefinition.mobSpawnZones;
+    mobRarityZones = initialMapDefinition.mobRarityZones;
+    mobSpawnIntersections = initialMapDefinition.mobSpawnIntersections;
+    MAX_MOBS = initialMapDefinition.maxMobs;
+    console.log("World size set to", WORLD.w, WORLD.h);
+    console.log("Loaded player spawns:", spawnObjects);
 }
 
 // -------------------- Utilities --------------------
@@ -1499,8 +1781,9 @@ class Petal {
         this.rarity = rarity;
 
         const scale = petalStatScale(this.rarity);
+        const statMultiplier = getPetalStatMultiplier(owner);
 
-        this.dmg = (t.dmg ?? 0) * scale;
+        this.dmg = (t.dmg ?? 0) * scale * statMultiplier;
         this.maxHp = getPetalMaxHp(t, this.rarity, owner);
         this.hp = this.maxHp;
 
@@ -1513,7 +1796,7 @@ class Petal {
         this.reloadTime = getPetalReloadTime(t, this.rarity, owner);
         this.reloadLeft = 0;
 
-        this.poison = (t.poison ?? 0) * scale;
+        this.poison = (t.poison ?? 0) * scale * statMultiplier;
         this.poisonTime = t.poisonTime ?? 0;
 
         this.dropped = false;
@@ -1525,8 +1808,9 @@ class Petal {
         this.dropTargets = [];
 
         this.multiBodies = [];
+        this.multiWobbles = [];
 
-        this.healAmount = (t.heal ?? 0) * scale;
+        this.healAmount = (t.heal ?? 0) * scale * statMultiplier;
         this.healCooldown = t.healCooldown ?? 0;
         this.healLeft = this.healCooldown;
 
@@ -1610,6 +1894,12 @@ class Petal {
         try {
             const t = PetalTypes[this.typeId];
             if (t) {
+                const scale = petalStatScale(this.rarity);
+                const statMultiplier = getPetalStatMultiplier(this._ownerPlayer);
+                this.dmg = (t.dmg ?? 0) * scale * statMultiplier;
+                this.poison = (t.poison ?? 0) * scale * statMultiplier;
+                this.healAmount = (t.heal ?? 0) * scale * statMultiplier;
+
                 const newReload = getPetalReloadTime(t, this.rarity, this._ownerPlayer);
                 if (Number.isFinite(newReload)) this.reloadTime = newReload;
 
@@ -1693,7 +1983,7 @@ class Petal {
 
         if (type?.hps && anyAlive) {
             const scale = petalStatScale(this.rarity);
-            const healPerSecond = type.hps * scale;
+            const healPerSecond = type.hps * scale * getPetalStatMultiplier(this._ownerPlayer);
 
             ownerPlayer.hp = clamp(
                 ownerPlayer.hp + healPerSecond * dt,
@@ -1732,6 +2022,21 @@ function playerHasAlivePetalType(player, typeId) {
     return false;
 }
 
+function playerHasCorruptionPetal(player) {
+    if (!player || !Array.isArray(player.petals)) return false;
+
+    for (let i = 0; i < player.petals.length; i++) {
+        const petal = player.petals[i];
+
+        if (!petal || petal.typeId !== "corruption") continue;
+        if (player.isSlotStackDisabledFast?.(i) ?? isPetalSlotStackDisabled(player, i)) continue;
+
+        return true;
+    }
+
+    return false;
+}
+
 function getPlayerPetalAttractionBonus(player) {
     if (!player || !player.petals) return 0;
 
@@ -1745,6 +2050,40 @@ function getPlayerPetalAttractionBonus(player) {
     }
 
     return bonus;
+}
+
+function applyPetalMobAttraction(player, tx, ty) {
+    const lentilBonus = getPlayerPetalAttractionBonus(player);
+    const attractStrength = clamp(0.05 + lentilBonus, 0.05, 0.20);
+    const extraAttractionRange = lentilBonus * 120;
+    const maxQueryRange = 260 + lentilBonus * 180;
+
+    let best = null;
+    let bestD2 = Infinity;
+
+    forEachMobNearPetal(tx, ty, maxQueryRange, (mob) => {
+        if (!mob || mob.hp <= 0) return;
+
+        const attractRange =
+            (mob.radius || MOB.radius) +
+            12 +
+            extraAttractionRange;
+        const dx = mob.x - tx;
+        const dy = mob.y - ty;
+        const d2 = dx * dx + dy * dy;
+
+        if (d2 < attractRange * attractRange && d2 < bestD2) {
+            bestD2 = d2;
+            best = mob;
+        }
+    });
+
+    if (!best) return { x: tx, y: ty };
+
+    return {
+        x: tx + (best.x - tx) * attractStrength,
+        y: ty + (best.y - ty) * attractStrength
+    };
 }
 
 function getPlayerPetalSpeedMultiplier(player) {
@@ -1767,6 +2106,23 @@ function getPlayerPetalSpeedMultiplier(player) {
     return Math.max(0.1, 1 + bonus);
 }
 
+function getPetalStatMultiplier(player) {
+    if (!player || !Array.isArray(player.petals)) return 1;
+
+    let bonus = 0;
+    for (const petal of player.petals) {
+        if (!petal) continue;
+
+        const type = PetalTypes[petal.typeId];
+        if (!type) continue;
+
+        bonus += (type.petalStatBonus ?? 0) +
+            (type.petalStatBonusPerRarity ?? 0) * clampPetalRarity(petal.rarity ?? 0);
+    }
+
+    return 1 + bonus;
+}
+
 function getPlayerMovementSpeedMultiplier(player) {
     if (!player || !Array.isArray(player.petals)) return 1;
 
@@ -1780,9 +2136,11 @@ function getPlayerMovementSpeedMultiplier(player) {
 
         const base = type.playerSpeedBase ?? 0;
         const growth = type.playerSpeedGrowth ?? 1;
+        const perRarity = type.playerSpeedPerRarity ?? 0;
 
         // Exponential formula: base * growth^rarity
-        bonus += base * Math.pow(growth, clampPetalRarity(petal.rarity ?? 0));
+        const rarity = clampPetalRarity(petal.rarity ?? 0);
+        bonus += base * Math.pow(growth, rarity) + perRarity * rarity;
     }
 
     return Math.max(0.1, 1 + bonus);
@@ -1910,6 +2268,7 @@ class PlayerState {
     constructor(id, name = "") {
         this.id = id;
         this.name = cleanPlayerName(name, id);
+        this.mapId = currentMapRuntime?.id || path.basename(MAP_FILE).toLowerCase();
 
         const sp = getRandomSpawnPoint();
         this.x = sp.x;
@@ -1983,22 +2342,7 @@ class PlayerState {
     }
 
     makePetalWobble() {
-        return {
-            ax: randf(PETAL_WOBBLE.ampMin, PETAL_WOBBLE.ampMax),
-            ay: randf(PETAL_WOBBLE.ampMin, PETAL_WOBBLE.ampMax),
-            ax2: randf(PETAL_WOBBLE.amp2Min, PETAL_WOBBLE.amp2Max),
-            ay2: randf(PETAL_WOBBLE.amp2Min, PETAL_WOBBLE.amp2Max),
-
-            fx: randf(PETAL_WOBBLE.freqMin, PETAL_WOBBLE.freqMax) * Math.PI * 2,
-            fy: randf(PETAL_WOBBLE.freqMin, PETAL_WOBBLE.freqMax) * Math.PI * 2,
-            fx2: randf(PETAL_WOBBLE.freq2Min, PETAL_WOBBLE.freq2Max) * Math.PI * 2,
-            fy2: randf(PETAL_WOBBLE.freq2Min, PETAL_WOBBLE.freq2Max) * Math.PI * 2,
-
-            phx: randf(0, Math.PI * 2),
-            phy: randf(0, Math.PI * 2),
-            phx2: randf(0, Math.PI * 2),
-            phy2: randf(0, Math.PI * 2)
-        };
+        return makePetalWobbleState();
     }
 
     syncSlotCount() {
@@ -2241,14 +2585,14 @@ class PlayerState {
             }
         }
 
-        if (ix === 0 && iy === 0) {
-            this.vx = 0;
-            this.vy = 0;
-        } else {
+        if (ix !== 0 || iy !== 0) {
             const invLen = 1 / (Math.hypot(ix, iy) || 1);
-            this.vx = ix * invLen * speed;
-            this.vy = iy * invLen * speed;
+            ix *= invLen;
+            iy *= invLen;
         }
+
+        this.vx = expLerp(this.vx, ix * speed, PLAYER_MOVEMENT_RESPONSE, dt);
+        this.vy = expLerp(this.vy, iy * speed, PLAYER_MOVEMENT_RESPONSE, dt);
 
         const retractPressed = !!this.input.retract;
 
@@ -2359,7 +2703,7 @@ class PlayerState {
                         s,
                         s.vx * dt,
                         s.vy * dt,
-                        getPetalRadius("moonRock", petal.rarity)
+                        getPetalRadius(PetalTypes.moonRock, petal.rarity)
                     );
                 } else {
                     s.vx = 0;
@@ -2486,18 +2830,18 @@ class PlayerState {
             }
 
             const base = this.getPetalTargetWorldPos(i, orbitData);
-            const w = this.petalWobble[i];
 
-            const wobX =
-                Math.sin(this.time * w.fx + w.phx) * w.ax +
-                Math.sin(this.time * w.fx2 + w.phx2) * w.ax2;
+            const type = petal ? PetalTypes[petal.typeId] : null;
+            const multiAmount = type && !type.noPetalBody
+                ? resolvePetalMultiCount(type, petal.rarity, this)
+                : 1;
 
-            const wobY =
-                Math.cos(this.time * w.fy + w.phy) * w.ay +
-                Math.cos(this.time * w.fy2 + w.phy2) * w.ay2;
+            const wobble = multiAmount > 1
+                ? { x: 0, y: 0 }
+                : getPetalWobbleOffset(this.petalWobble[i], this.time);
 
-            const tx = base.x + wobX;
-            const ty = base.y + wobY;
+            const tx = base.x + wobble.x;
+            const ty = base.y + wobble.y;
 
             const s = this.petalSim[i];
 
@@ -2538,6 +2882,7 @@ class PlayerState {
             slotIndex,
             this.time,
             this,
+            petal
         );
 
         for (let i = 0; i < bodies.length; i++) {
@@ -2592,35 +2937,15 @@ class PlayerState {
 
         let tx = moonRock.x + Math.cos(a) * orbitRadius;
         let ty = moonRock.y + Math.sin(a) * orbitRadius;
-        let bestD2 = Infinity;
+        const type = PetalTypes[petal?.typeId];
+        const multiAmount = type && !type.noPetalBody
+            ? resolvePetalMultiCount(type, petal.rarity, this)
+            : 1;
 
-        // slight attraction toward nearby mobs
-        const baseAttractStrength = 0.05;
-        const lentilBonus = getPlayerPetalAttractionBonus(this);
-        const attractStrength = baseAttractStrength + lentilBonus;
-        let best = null;
-
-        const maxQueryRange = 260 + lentilBonus * 180;
-
-        forEachMobNearPetal(tx, ty, maxQueryRange, (mob) => {
-            if (!mob || mob.hp <= 0) return;
-
-            const mobRangeBonus = mob.radius + (1.8 + lentilBonus * 10);
-            const attractRange = 95 + mobRangeBonus;
-
-            const dx = mob.x - tx;
-            const dy = mob.y - ty;
-            const d2 = dx * dx + dy * dy;
-
-            if (d2 < attractRange * attractRange && d2 < bestD2) {
-                bestD2 = d2;
-                best = mob;
-            }
-        });
-
-        if (best) {
-            tx += (best.x - tx) * attractStrength;
-            ty += (best.y - ty) * attractStrength;
+        if (multiAmount <= 1) {
+            const attracted = applyPetalMobAttraction(this, tx, ty);
+            tx = attracted.x;
+            ty = attracted.y;
         }
 
         return { x: tx, y: ty, angle: a };
@@ -3096,18 +3421,6 @@ function findNearestGarbageOfRarity(x, y, rarity, range, excludeId = null) {
 
         const d2 = dist2(x, y, m.x, m.y);
 
-        if (m.type === "garbage") {
-            console.log("[garbage check]", {
-                id: m.id,
-                rarity: m.rarity,
-                wantedRarity: rarity,
-                d2,
-                range2,
-                x: m.x,
-                y: m.y
-            });
-        }
-
         if (m.id === excludeId) continue;
         if (m.type !== "garbage") continue;
         if ((m.rarity | 0) !== (rarity | 0)) continue;
@@ -3117,13 +3430,6 @@ function findNearestGarbageOfRarity(x, y, rarity, range, excludeId = null) {
             best = m;
         }
     }
-
-    console.log("[garbage result]", best ? {
-        id: best.id,
-        rarity: best.rarity,
-        x: best.x,
-        y: best.y
-    } : null);
 
     return best;
 }
@@ -3156,6 +3462,13 @@ function stopMobDesiredMove(mob) {
     mob.desiredVy = 0;
 }
 
+function stopMobDesiredMoveA(mob) {
+    mob.desiredAngle = mob.angle || 0;
+    mob.desiredSpeed = 0;
+    mob.desiredVx = 0;
+    mob.desiredVy = 0;
+}
+
 function applyMobSmoothMovement(mob, dt) {
     const turnSharpness = mob.aiTurnSharpness ?? 14;
     const accelSharpness = mob.aiAccelSharpness ?? 10;
@@ -3179,6 +3492,23 @@ function applyMobSmoothMovement(mob, dt) {
     // Kill tiny drift so idle mobs do not slowly moonwalk into legal trouble.
     if (Math.abs(mob.vx) < 0.01) mob.vx = 0;
     if (Math.abs(mob.vy) < 0.01) mob.vy = 0;
+}
+
+function updateMobSpringJumpVelocity(mob, dt) {
+    if (!Number.isFinite(mob._springJumpRemaining) || mob._springJumpRemaining <= 0) {
+        return false;
+    }
+
+    const distance = Math.min(
+        mob._springJumpRemaining,
+        mob._springJumpSpeed * dt
+    );
+    mob.vx = Math.cos(mob._springJumpAngle) * distance / dt;
+    mob.vy = Math.sin(mob._springJumpAngle) * distance / dt;
+    mob.angle = mob._springJumpAngle;
+    mob._springJumpRemaining -= distance;
+
+    return true;
 }
 
 /**
@@ -3283,6 +3613,46 @@ AggroTypes.chase = (mob, dt, target) => {
     setMobDesiredMove(mob, angle, mob.speed);
 };
 
+AggroTypes.spring = (mob, dt, target) => {
+    const dx = mob.x - target.x;
+    const dy = mob.y - target.y;
+    const angle = dx === 0 && dy === 0
+        ? (mob.angle || 0) + Math.PI
+        : Math.atan2(dy, dx);
+
+    mob.angle = angle;
+    mob._springCooldown = Math.max(0, (mob._springCooldown ?? 0) - dt);
+    stopMobDesiredMove(mob);
+
+    if (mob._springCooldown > 0) return;
+
+    const duration = 0.18;
+    mob._springJumpAngle = angle;
+    mob._springJumpRemaining = mob.radius * 10;
+    mob._springJumpSpeed = mob._springJumpRemaining / duration;
+    mob._springCooldown = 1;
+};
+
+AggroTypes.shell = (mob, dt, target) => {
+    const dx = mob.x - target.x;
+    const dy = mob.y - target.y;
+    const angle = dx === 0 && dy === 0
+        ? (mob.angle || 0) + Math.PI
+        : Math.atan2(dy, dx);
+
+    mob.angle = angle;
+    mob._springCooldown = Math.max(0, (mob._springCooldown ?? 0) - dt);
+    stopMobDesiredMove(mob);
+
+    if (mob._springCooldown > 0) return;
+
+    const duration = 0.18;
+    mob._springJumpAngle = angle;
+    mob._springJumpRemaining = mob.radius * 7;
+    mob._springJumpSpeed = mob._springJumpRemaining / duration;
+    mob._springCooldown = 1.15;
+};
+
 AggroTypes.chaseHealing = (mob, dt, target) => {
     const dx = target.x - mob.x;
     const dy = target.y - mob.y;
@@ -3338,10 +3708,17 @@ AggroTypes.chaseSine = (mob, dt, target) => {
     setMobDesiredMove(mob, baseAngle + wobble, mob.speed);
 };
 
-AggroTypes.fleeSine = (mob, dt, target) => {
-    const dx = target.x - mob.x;
-    const dy = target.y - mob.y;
+AggroTypes.flee = (mob, dt, target) => {
+    const dx = mob.x - target.x;
+    const dy = mob.y - target.y;
+    const baseAngle = Math.atan2(dy, dx);
 
+    setMobDesiredMove(mob, baseAngle, mob.speed);
+};
+
+AggroTypes.fleeSine = (mob, dt, target) => {
+    const dx = mob.x - target.x;
+    const dy = mob.y - target.y;
     const baseAngle = Math.atan2(dy, dx);
 
     mob._waveT = (mob._waveT ?? 0) + dt;
@@ -3351,21 +3728,68 @@ AggroTypes.fleeSine = (mob, dt, target) => {
 
     const wobble = Math.sin(mob._waveT * freqHz * Math.PI * 2) * ampRad;
 
-    setMobDesiredMove(mob, -baseAngle + wobble, mob.speed);
+    setMobDesiredMove(mob, baseAngle + wobble, mob.speed);
 };
 
 AggroTypes.shootMissile = (mob, dt, target) => {
     const dx = target.x - mob.x;
     const dy = target.y - mob.y;
     const aim = Math.atan2(dy, dx);
-
+    stopMobDesiredMove(mob);
+    mob.vx = 0;
+    mob.vy = 0;
     mob.desiredAngle = aim;
 
     if (mob.shootCd <= 0) {
-        spawnMissile(mob, target);
+        spawnMissile(mob, target, aim);
 
         // faster fire at higher rarity (tweak to taste)
         mob.shootCd = clamp(1.35 / (1 + 0.06 * mob.rarity), 0.55, 1.35);
+    }
+};
+
+AggroTypes.shootMissileMecha = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+    const aim = Math.atan2(dy, dx);
+
+    // Stop wandering and aim at the target.
+    stopMobDesiredMove(mob);
+    mob.vx = 0;
+    mob.vy = 0;
+    mob.desiredAngle = aim;
+
+    if (mob.shootCd <= 0) {
+        const type = MobObjectTypes.homingMissile;
+        if (!type) return;
+
+        const mobR = mob.radius || MOB.radius;
+
+        // Spawn the missile in the direction of the target.
+        const ox = Math.cos(aim) * (mobR + 6);
+        const oy = Math.sin(aim) * (mobR + 6);
+
+        const obj = new MobObject(
+            type,
+            mob.rarity,
+            mob.x + ox,
+            mob.y + oy,
+            aim,
+            target.id, // FIX: pass the target ID, not the object
+            mob.id
+        );
+
+        obj.vx = Math.cos(aim) * obj.speed;
+        obj.vy = Math.sin(aim) * obj.speed;
+        obj.faction = mob.faction;
+
+        mobObjects.push(obj);
+
+        mob.shootCd = clamp(
+            1.35 / (1 + 0.06 * mob.rarity),
+            0.55,
+            1.35
+        );
     }
 };
 
@@ -3408,6 +3832,51 @@ AggroTypes.shootPickaxe = (mob, dt, target) => {
     }
 };
 
+AggroTypes.scorpion = (mob, dt, target) => {
+    const dx = target.x - mob.x;
+    const dy = target.y - mob.y;
+    const aim = Math.atan2(dy, dx);
+
+    // Move toward the target
+    setMobDesiredMove(mob, aim, mob.speed);
+
+    // Aim at the target
+    mob.desiredAngle = aim;
+
+    if (mob.shootCd <= 0) {
+        const type = MobObjectTypes.scorpionMissile;
+        if (!type) return;
+
+        const mobR = mob.radius || MOB.radius;
+
+        const ox = Math.cos(aim) * (mobR + 6);
+        const oy = Math.sin(aim) * (mobR + 6);
+
+        const obj = new MobObject(
+            type,
+            mob.rarity,
+            mob.x + ox,
+            mob.y + oy,
+            aim,
+            target,
+            mob.id
+        );
+
+        obj.vx = Math.cos(aim) * obj.speed;
+        obj.vy = Math.sin(aim) * obj.speed;
+        obj.faction = mob.faction;
+
+        mobObjects.push(obj);
+
+        // Faster firing at higher rarity
+        mob.shootCd = clamp(
+            1.35 / (1 + 0.06 * mob.rarity),
+            0.55,
+            1.35
+        );
+    }
+};
+
 AggroTypes.shootBullet = (mob, dt, target) => {
     const dx = target.x - mob.x;
     const dy = target.y - mob.y;
@@ -3445,6 +3914,41 @@ AggroTypes.shootBullet = (mob, dt, target) => {
     }
 };
 
+AggroTypes.bombardierSpray = (mob, dt, target) => {
+    const aim = Math.atan2(target.y - mob.y, target.x - mob.x);
+    mob.desiredAngle = aim;
+
+    if (mob.shootCd > 0) return;
+
+    const type = MobObjectTypes.chemicalSpray;
+    if (!type) return;
+
+    const mobR = mob.radius || MOB.radius;
+    const spread = 0.22;
+
+    for (const offset of [-spread, 0, spread]) {
+        const angle = aim + offset;
+        const x = mob.x + Math.cos(angle) * (mobR + type.radius);
+        const y = mob.y + Math.sin(angle) * (mobR + type.radius);
+        const obj = new MobObject(
+            type,
+            mob.rarity,
+            x,
+            y,
+            angle,
+            target.id ?? null,
+            mob.id
+        );
+
+        obj.vx = Math.cos(angle) * obj.speed;
+        obj.vy = Math.sin(angle) * obj.speed;
+        obj.faction = mob.faction;
+        mobObjects.push(obj);
+    }
+
+    mob.shootCd = clamp(1.5 / (1 + 0.04 * mob.rarity), 0.9, 1.5);
+};
+
 AggroTypes.shootMissilePredictive = (mob, dt, target) => {
     mob.vx = 0;
     mob.vy = 0;
@@ -3479,7 +3983,7 @@ AggroTypes.shootMissilePredictive = (mob, dt, target) => {
 
     if (mob.shootCd <= 0) {
         // fire a straight shot (no homing). It will keep this initial angle.
-        spawnMissile(mob, target.id);
+        spawnMissile(mob, target.id, aim);
 
         mob.shootCd = clamp(1.35 / (1 + 0.06 * mob.rarity), 0.55, 1.35);
     }
@@ -3512,21 +4016,11 @@ AggroTypes.shootMissileChasing = (mob, dt, target) => {
     );
 
     // initialize angle if needed
-    mob.angle ??= aim;
-
-    const turnRate = 10;
-
-    let diff = aim - mob.angle;
-    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-
-    const maxTurn = turnRate * dt;
-    diff = clamp(diff, -maxTurn, maxTurn);
-
-    mob.angle += diff;
+    mob.desiredAngle = aim;
 
     if (mob.shootCd <= 0) {
         // fire a straight shot (no homing). It will keep this initial angle.
-        spawnMissile(mob, target.id);
+        spawnMissile(mob, target.id, aim);
 
         mob.shootCd = clamp(1.35 / (1 + 0.06 * mob.rarity), 0.55, 1.35);
     }
@@ -3544,9 +4038,7 @@ AggroTypes.shootMissileChasing = (mob, dt, target) => {
 
     mob.curSpeed ??= mob.speed;
     mob.curSpeed += (desiredSpeed - mob.curSpeed) * clamp(dt * 10, 0, 1);
-
-    mob.vx = Math.cos(mob.angle) * mob.curSpeed;
-    mob.vy = Math.sin(mob.angle) * mob.curSpeed;
+    setMobDesiredMove(mob, aim, mob.curSpeed);
 };
 
 AggroTypes.silverfishScavenge = (mob, dt, target) => {
@@ -4066,15 +4558,34 @@ class MobState {
                 this._summonHardReturning = true;
             } else {
                 this._summonHardReturning = false;
+                const summonRange = Math.max(this.aggroRange ?? 0, 650);
+                const corruptionActive = playerHasCorruptionPetal(owner);
 
                 const enemy = findNearestEnemyMobForSummon(
                     this,
-                    Math.max(this.aggroRange ?? 0, 650)
+                    summonRange,
+                    corruptionActive
                 );
 
                 if (enemy) {
                     this.targetMobId = enemy.id;
                     this.targetPlayerId = null;
+                } else if (corruptionActive) {
+                    let nearestPlayer = null;
+                    let nearestPlayerD2 = summonRange * summonRange;
+
+                    for (const candidate of playersArr) {
+                        if (!candidate || candidate.id === owner.id || candidate.hp <= 0 || candidate.godMode) continue;
+
+                        const d2 = dist2(this.x, this.y, candidate.x, candidate.y);
+                        if (d2 < nearestPlayerD2) {
+                            nearestPlayerD2 = d2;
+                            nearestPlayer = candidate;
+                        }
+                    }
+
+                    this.targetMobId = null;
+                    this.targetPlayerId = nearestPlayer ? nearestPlayer.id : null;
                 } else {
                     this.targetMobId = null;
                     this.targetPlayerId = null;
@@ -4082,9 +4593,102 @@ class MobState {
             }
         }
 
+        // ---------- KING ANT CALLOUT ----------
+        const isAntFollower =
+            this.type === "antBaby" ||
+            this.type === "ant" ||
+            this.type === "antGuard";
+
+        let kingAntLeader = null;
+
+        if (isAntFollower && !this.isPetalSummon) {
+            // Keep the existing leader while it is alive.
+            if (this._kingAntLeaderId != null) {
+                kingAntLeader =
+                    mobById.get(this._kingAntLeaderId) || null;
+            }
+
+            // Find a nearby King Ant if we do not have a living leader.
+            if (!kingAntLeader || kingAntLeader.hp <= 0) {
+                kingAntLeader = null;
+                this._kingAntLeaderId = null;
+
+                let nearestD2 = Infinity;
+
+                for (const candidate of mobsArr) {
+                    if (
+                        !candidate ||
+                        candidate.hp <= 0 ||
+                        candidate.type !== "kingAnt"
+                    ) {
+                        continue;
+                    }
+
+                    // Only join a King Ant that currently has
+                    // a valid player target.
+                    const playerTarget =
+                        playersById.get(candidate.targetPlayerId);
+
+                    if (
+                        !playerTarget ||
+                        playerTarget.hp <= 0 ||
+                        playerTarget.godMode
+                    ) {
+                        continue;
+                    }
+
+                    // Uses the King's ACTUAL radius after rarity scaling.
+                    // The extra 150 pixels is the space beyond both bodies.
+                    const commandRange =
+                        (candidate.radius || MOB.radius) +
+                        (this.radius || MOB.radius) * 2 +
+                        150;
+
+                    const d2 = dist2(
+                        this.x, this.y,
+                        candidate.x, candidate.y
+                    );
+
+                    if (
+                        d2 > commandRange * commandRange ||
+                        d2 >= nearestD2
+                    ) {
+                        continue;
+                    }
+
+                    nearestD2 = d2;
+                    kingAntLeader = candidate;
+                }
+
+                if (kingAntLeader) {
+                    this._kingAntLeaderId = kingAntLeader.id;
+                }
+            }
+
+            // Join the King's attack.
+            if (kingAntLeader && kingAntLeader.hp > 0) {
+                this.behavior = "hostile";
+                this.aggroType = "chase";
+                this._aggroFn = resolveAggroFn("chase");
+
+                // Do not let normal mob-vs-mob targeting override this.
+                this.targetMobId = null;
+            }
+        }
+
         // ---------- PLAYER TARGETING (ONLY IF NOT FIGHTING A MOB) ----------
         if (this.targetMobId == null && !this.isPetalSummon) {
-            if (this.behavior === "passive") {
+            if (kingAntLeader && kingAntLeader.hp > 0) {
+                const sharedTarget = playersById.get(
+                    kingAntLeader.targetPlayerId
+                );
+                this.targetPlayerId =
+                    sharedTarget &&
+                        sharedTarget.hp > 0 &&
+                        !sharedTarget.godMode
+                        ? sharedTarget.id
+                        : null;
+            } else if (this.behavior === "passive") {
                 this.targetPlayerId = null;
             } else if (this.behavior === "hostile") {
                 const best = this._nearestPlayerInEffectiveAggroRange(playersArr);
@@ -4140,11 +4744,17 @@ class MobState {
 
         // ---------- MOVE ----------
         if (!this._summonHardReturning) {
-            if (target) this._aggroFn(this, dt, target);
-            else this._idleFn(this, dt);
+            if (this._springJumpRemaining > 0) {
+                stopMobDesiredMove(this);
+            } else if (target) {
+                this._aggroFn(this, dt, target);
+            } else {
+                this._idleFn(this, dt);
+            }
         }
 
-        applyMobSmoothMovement(this, dt);
+        const springJumping = updateMobSpringJumpVelocity(this, dt);
+        if (!springJumping) applyMobSmoothMovement(this, dt);
 
         // wall movement
         const r = this.radius || MOB.radius;
@@ -4155,7 +4765,9 @@ class MobState {
         if (!isWallAt(this.x, tryY)) this.y = tryY;
 
         // face velocity
-        if (this.vx !== 0 || this.vy !== 0) this.angle = Math.atan2(this.vy, this.vx);
+        if (!springJumping && (this.vx !== 0 || this.vy !== 0)) {
+            this.angle = Math.atan2(this.vy, this.vx);
+        }
 
         updateRopeBodySegments(this, dt);
 
@@ -4447,10 +5059,11 @@ function spawnLootPickup(mob, typeId, rarity, ownerPlayerId = null, order = 0, t
 }
 
 // -------------------- Server State --------------------
-const players = new Map(); // id -> PlayerState
+const allPlayers = new Map(); // id -> PlayerState across all maps
+let players = new Map(); // players in the currently active map
 const sockets = new Map(); // ws -> playerId
-const mobs = [];
-const pickups = [];
+let mobs = [];
+let pickups = [];
 // -------------------- Chat --------------------
 const CHAT = {
     maxLen: 140,
@@ -4612,8 +5225,47 @@ function canSpawnMobTypeRarity(type, rarity) {
     return !hasLivingHighRarityMobOfType(type.id);
 }
 
-function rollZoneMobRarity(zone) {
-    const r = zone.rarity ?? 1;
+function getRarityZoneAtPoint(x, y) {
+    return mobRarityZones.find(zone => isPointInZone(x, y, zone)) || null;
+}
+
+function getPolygonBoundsArea(zone) {
+    const points = zone?.polygon || [];
+    if (points.length === 0) return Infinity;
+
+    const xs = points.map(point => point.x);
+    const ys = points.map(point => point.y);
+    return (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+}
+
+function randomPointInMobSpawnOverlap(zone, targetRarityZone = null) {
+    const zoneArea = getPolygonBoundsArea(zone);
+    const rarityZones = targetRarityZone ? [targetRarityZone] : mobRarityZones;
+
+    for (const rarityZone of rarityZones) {
+        const sampleZone = getPolygonBoundsArea(rarityZone) < zoneArea ? rarityZone : zone;
+
+        for (let tries = 0; tries < 100; tries++) {
+            const point = randomPointInPolygon(sampleZone.polygon, sampleZone.offsetX, sampleZone.offsetY);
+            if (isPointInZone(point.x, point.y, zone) && isPointInZone(point.x, point.y, rarityZone)) {
+                return point;
+            }
+        }
+    }
+
+    return null;
+}
+
+function isPointInMobSpawnOverlap(x, y, zone, targetRarityZone = null) {
+    return isPointInZone(x, y, zone) && (targetRarityZone
+        ? isPointInZone(x, y, targetRarityZone)
+        : !!getRarityZoneAtPoint(x, y));
+}
+
+function rollZoneMobRarity(zone, rarityZone = null) {
+    const r = !currentMapData?.useLegacy && rarityZone
+        ? rarityZone.rarity
+        : (zone.rarity ?? 1);
     const base = Math.floor(r);
     const frac = r - base;
 
@@ -4637,10 +5289,24 @@ function getZoneLivingMobCount(zone) {
     return count;
 }
 
+function getIntersectionLivingMobCount(intersection) {
+    if (!intersection) return 0;
+
+    let count = 0;
+    for (const mob of mobs) {
+        if (!mob || mob.hp <= 0) continue;
+        if (isPointInZone(mob.x, mob.y, intersection.zone) &&
+            isPointInZone(mob.x, mob.y, intersection.rarityZone)) {
+            count++;
+        }
+    }
+    return count;
+}
+
 function getSpawnBodyCountForType(type) {
     if (!type) return 1;
 
-    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel" || type.id === "centipede_evil") {
+    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel" || type.id === "centipede_evil" || type.id === "centipede_mecha") {
         return Math.max(1, Math.floor(Number(type.length) || 5));
     }
 
@@ -4650,6 +5316,9 @@ function getSpawnBodyCountForType(type) {
 function spawnMobInZone(zone) {
     let type = null;
     let rarity = 0;
+    let spawnPoint = null;
+    let rarityZone = null;
+    let spawnIntersection = null;
 
     // Try a few times so the spawner can choose another mob type
     // instead of giving up the second it rolls a blocked R7+.
@@ -4657,7 +5326,22 @@ function spawnMobInZone(zone) {
 
     for (let tries = 0; tries < 12; tries++) {
         type = chooseMobType(zone);
-        rarity = rollZoneMobRarity(zone);
+        if (!currentMapData?.useLegacy) {
+            const plannedBodies = getSpawnBodyCountForType(type);
+            const availableIntersections = mobSpawnIntersections.filter(intersection =>
+                intersection.zone === zone &&
+                getIntersectionLivingMobCount(intersection) + plannedBodies <= intersection.maxMobs
+            );
+            if (availableIntersections.length === 0) continue;
+
+            spawnIntersection = pick(availableIntersections);
+            rarityZone = spawnIntersection.rarityZone;
+            spawnPoint = randomPointInMobSpawnOverlap(zone, rarityZone);
+            if (!spawnPoint) continue;
+            rarity = rollZoneMobRarity(zone, rarityZone);
+        } else {
+            rarity = rollZoneMobRarity(zone);
+        }
 
         if (canSpawnMobTypeRarity(type, rarity)) {
             foundAllowed = true;
@@ -4668,24 +5352,29 @@ function spawnMobInZone(zone) {
     if (!foundAllowed) return false;
 
     const plannedBodies = getSpawnBodyCountForType(type);
-    const zoneCap = Number.isFinite(zone?.maxMobs) ? Math.max(0, Math.floor(zone.maxMobs)) : 25;
-    if (getZoneLivingMobCount(zone) + plannedBodies > zoneCap) {
+    if (currentMapData?.useLegacy) {
+        const zoneCap = Number.isFinite(zone?.maxMobs) ? Math.max(0, Math.floor(zone.maxMobs)) : Infinity;
+        if (getZoneLivingMobCount(zone) + plannedBodies > zoneCap) return false;
+    } else if (!spawnIntersection ||
+        getIntersectionLivingMobCount(spawnIntersection) + plannedBodies > spawnIntersection.maxMobs) {
         return false;
     }
 
-    const pt = randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY);
+    const pt = spawnPoint || randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY);
 
     const m = new MobState(type, rarity);
     m.x = pt.x;
     m.y = pt.y;
 
-    if (!tryPlaceMobInOpenSpace(m, () => randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY))) {
+    if (!tryPlaceMobInOpenSpace(m, () => currentMapData?.useLegacy
+        ? randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY)
+        : randomPointInMobSpawnOverlap(zone, rarityZone))) {
         return false;
     }
 
     mobs.push(m);
 
-    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel" || type.id === "centipede_evil") {
+    if (type.id === "centipede" || type.id === "milipede" || type.id === "centipedeDesert" || type.id === "centipede_hel" || type.id === "centipede_evil" || type.id === "centipede_mecha") {
         m.chainGroupId = m.id;
 
         const len = getSpawnBodyCountForType(type);
@@ -4702,8 +5391,16 @@ function spawnMobInZone(zone) {
             prev.chainNextId = seg.id;
 
             // keep segment inside zone if possible
-            for (let segTries = 0; segTries < 12 && (!isPointInZone(seg.x, seg.y, zone) || isWallAt(seg.x, seg.y)); segTries++) {
-                const fallback = randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY);
+            for (let segTries = 0; segTries < 12 && (
+                (currentMapData?.useLegacy
+                    ? !isPointInZone(seg.x, seg.y, zone)
+                    : !isPointInMobSpawnOverlap(seg.x, seg.y, zone, rarityZone)) ||
+                isWallAt(seg.x, seg.y)
+            ); segTries++) {
+                const fallback = currentMapData?.useLegacy
+                    ? randomPointInPolygon(zone.polygon, zone.offsetX, zone.offsetY)
+                    : randomPointInMobSpawnOverlap(zone, rarityZone);
+                if (!fallback) break;
                 seg.x = fallback.x;
                 seg.y = fallback.y;
             }
@@ -5026,6 +5723,7 @@ function buildSharedSnapshotData() {
         petalRadius: p.petalRadius,
         hasAntennae: playerHasActivePetalType(p, "antennae"),
         antennaeRarity: getActivePetalTypeRarity(p, "antennae"),
+        hasCorruption: playerHasActivePetalType(p, "corruption"),
         petals: p.petals.map((petal, i) => {
             const type = PetalTypes[petal.typeId];
             const disabledByStack = p.isSlotStackDisabledFast?.(i) ?? isPetalSlotStackDisabled(p, i);
@@ -5079,7 +5777,8 @@ function buildSharedSnapshotData() {
                             petal.rarity,
                             i,
                             p.time,
-                            p
+                            p,
+                            petal
                         )
                 ).map(mp => {
                     const subIndex = mp.index ?? 0;
@@ -5185,7 +5884,6 @@ function buildSharedSnapshotData() {
 
     const worldJSON = worldJSONCache ?? (worldJSONCache = JSON.stringify(WORLD));
     const playersJSON = JSON.stringify(ps);
-    const pickupsJSON = JSON.stringify(pm);
     const mobObjectsJSON = JSON.stringify(os);
 
     return {
@@ -5193,7 +5891,7 @@ function buildSharedSnapshotData() {
         worldJSON,
         playersJSON,
         mobsMapped: ms,
-        pickupsJSON,
+        pickupsMapped: pm,
         mobObjectsJSON
     };
 }
@@ -5208,8 +5906,8 @@ function makeSnapshot(viewer, shared) {
         .slice(0, MOB_VIEW_LIMIT)
         .map(o => o.m);
 
-    const ks = shared.pickupsJSON
-        ? JSON.parse(shared.pickupsJSON).filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
+    const ks = shared.pickupsMapped
+        ? shared.pickupsMapped.filter(k => k.ownerPlayerId == null || k.ownerPlayerId === viewer.id)
         : [];
 
     return (
@@ -5228,11 +5926,14 @@ function broadcast(obj) {
 
 // -------------------- Main Loop --------------------
 let tickCount = 0;
-function spawnMissile(mob, targetPlayerId) {
+function spawnMissile(mob, targetPlayerId, launchAngle = mob.angle) {
     const type = MobObjectTypes.hornetMissile;
     if (!type) return;
 
     const mobR = (mob.radius || MOB.radius);
+    const angle = Number.isFinite(launchAngle)
+        ? launchAngle
+        : (mob.angle || 0);
 
     // spawn slightly in front of hornet
     const ox = Math.cos(mob.angle) * (mobR + 6);
@@ -5243,9 +5944,9 @@ function spawnMissile(mob, targetPlayerId) {
         mob.rarity,
         mob.x + ox,
         mob.y + oy,
-        mob.angle,          // ✅ angle goes here
-        targetPlayerId,     // ✅ target id goes here
-        mob.id              // ✅ owner mob id
+        angle,
+        targetPlayerId,
+        mob.id
     );
 
     // optional: give it movement immediately (feels snappier)
@@ -5261,6 +5962,166 @@ function toCell(v, cellSize) { return (v / cellSize) | 0; }
 
 const PETAL_ATTRACT_CELL = 180;
 let petalAttractGrid = new Map();
+
+const mapRuntimes = new Map();
+let currentMapRuntime = null;
+
+for (const definition of mapDefinitions.values()) {
+    mapRuntimes.set(definition.id, {
+        ...definition,
+        players: new Map(),
+        mobs: [],
+        pickups: [],
+        mobObjects: [],
+        mobSpawnAcc: 0,
+        mobSpawnWarmup: 0,
+        worldJSONCache: JSON.stringify(definition.world)
+    });
+}
+
+function activateMap(runtime) {
+    if (!runtime) throw new Error("Cannot activate an unknown map runtime.");
+
+    currentMapRuntime = runtime;
+    currentMapData = runtime.data;
+    WORLD.w = runtime.world.w;
+    WORLD.h = runtime.world.h;
+    players = runtime.players;
+    mobs = runtime.mobs;
+    pickups = runtime.pickups;
+    mobObjects = runtime.mobObjects;
+    mobSpawnZones = runtime.mobSpawnZones;
+    mobRarityZones = runtime.mobRarityZones;
+    mobSpawnIntersections = runtime.mobSpawnIntersections;
+    spawnObjects = runtime.spawnObjects;
+    wallTiles = runtime.wallTiles;
+    MAX_MOBS = runtime.maxMobs;
+    mobSpawnAcc = runtime.mobSpawnAcc;
+    mobSpawnWarmup = runtime.mobSpawnWarmup;
+    worldJSONCache = runtime.worldJSONCache;
+    petalAttractGrid = new Map();
+}
+
+if (mapRuntimes.size > 0) {
+    activateMap(mapRuntimes.get(path.basename(MAP_FILE).toLowerCase()) || mapRuntimes.get("gardenV3.tmj"));
+}
+
+function getMapClientData(runtime) {
+    return {
+        map: {
+            id: runtime.id,
+            width: runtime.data.width,
+            height: runtime.data.height,
+            tilewidth: runtime.data.tilewidth,
+            tileheight: runtime.data.tileheight,
+            biome: runtime.data.biome || "garden"
+        },
+        world: runtime.world,
+        spawn: runtime.spawnObjects.map(obj => ({
+            polygon: obj.polygon,
+            x: obj.offsetX,
+            y: obj.offsetY
+        })),
+        walls: runtime.wallTiles ? {
+            width: runtime.wallTiles.width,
+            height: runtime.wallTiles.height,
+            tilewidth: runtime.wallTiles.tilewidth,
+            tileheight: runtime.wallTiles.tileheight,
+            data: runtime.wallTiles.data
+        } : null,
+        portals: runtime.portals
+    };
+}
+
+function findPortalExit(runtime, portal) {
+    if (
+        portal &&
+        portal.x >= PLAYER.radius &&
+        portal.x <= WORLD.w - PLAYER.radius &&
+        portal.y >= PLAYER.radius &&
+        portal.y <= WORLD.h - PLAYER.radius &&
+        !isWallAt(portal.x, portal.y)
+    ) {
+        return { x: portal.x, y: portal.y };
+    }
+
+    return getRandomSpawnPoint();
+}
+
+function transferPlayersThroughPortals() {
+    const transitions = [];
+
+    for (const runtime of mapRuntimes.values()) {
+        for (const player of runtime.players.values()) {
+            const cooldownActive = (player.portalCooldownUntil || 0) > Date.now();
+
+            for (const portal of runtime.portals) {
+                const destination = mapRuntimes.get(portal.destinationId);
+                if (!destination) continue;
+
+                const distanceSquared = dist2(player.x, player.y, portal.x, portal.y);
+                const isArrivalPortal =
+                    player.portalExitMapId === runtime.id &&
+                    player.portalExitId === portal.id;
+
+                if (isArrivalPortal && distanceSquared > portal.radius * portal.radius) {
+                    player.portalExitMapId = null;
+                    player.portalExitId = null;
+                } else if (isArrivalPortal) {
+                    continue;
+                }
+
+                if (cooldownActive || distanceSquared > portal.radius * portal.radius) {
+                    continue;
+                }
+
+                const destinationPortal = destination.portals.find(candidate => candidate.destinationId === runtime.id);
+                transitions.push({ player, source: runtime, destination, destinationPortal });
+                break;
+            }
+        }
+    }
+
+    for (const transition of transitions) {
+        const { player, source, destination, destinationPortal } = transition;
+
+        activateMap(destination);
+        const exit = findPortalExit(destination, destinationPortal);
+
+        activateMap(source);
+        mobById.clear();
+        for (const mob of mobs) mobById.set(mob.id, mob);
+        killPlayerSummons(player);
+        source.players.delete(player.id);
+
+        activateMap(destination);
+        player.mapId = destination.id;
+        player.x = exit.x;
+        player.y = exit.y;
+        player.vx = 0;
+        player.vy = 0;
+        player.input.up = false;
+        player.input.down = false;
+        player.input.left = false;
+        player.input.right = false;
+        player.input.mouseMove = false;
+        player.portalCooldownUntil = Date.now() + 5000;
+        player.portalExitMapId = destination.id;
+        player.portalExitId = destinationPortal?.id ?? null;
+        player.input.mouseX = player.x;
+        player.input.mouseY = player.y;
+        player.snapPetalsToTargets();
+        destination.players.set(player.id, player);
+
+        const ws = [...sockets.entries()].find(([, playerId]) => playerId === player.id)?.[0];
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+                t: "map_changed",
+                ...getMapClientData(destination)
+            }));
+        }
+    }
+}
 
 function buildMobGridForPetals(mobsArr, isActive, cellSize) {
     const grid = new Map();
@@ -5328,6 +6189,14 @@ function buildFactionGrid(mobsArr, isActive, cellSize) {
 const FACTION_CELL = 220;
 
 // -------------------- General contact / damage helpers --------------------
+const TERMITE_SHARED_DAMAGE_TYPES = new Set([
+    "antBaby_termite",
+    "ant_termite",
+    "antGuard_termite",
+    "queenAnt_termite"
+]);
+const TERMITE_DAMAGE_SHARE_RANGE = 400;
+
 function canTakeDamage(ent) {
     return !!ent && Number.isFinite(ent.hp) && ent.hp > 0;
 }
@@ -5392,6 +6261,46 @@ function getMobSlowMultiplier(mob) {
 }
 
 function applyEntityDamage(target, amount, source = null, opts = {}) {
+    if (!canTakeDamage(target)) return false;
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+
+    if (opts.ignoreGod !== true && target.godMode) return false;
+
+    const targetCdProp = opts.targetCdProp ?? null;
+    if (targetCdProp && (target[targetCdProp] ?? 0) > 0) return false;
+
+    const damageAvoidChance = MobTypes[target.type]?.damageAvoidChance ?? 0;
+    if (damageAvoidChance > 0 && Math.random() < damageAvoidChance) return false;
+
+    if (!TERMITE_SHARED_DAMAGE_TYPES.has(target.type)) {
+        return applySingleEntityDamage(target, amount, source, opts);
+    }
+
+    const rangeSquared = TERMITE_DAMAGE_SHARE_RANGE * TERMITE_DAMAGE_SHARE_RANGE;
+    const recipients = [target];
+
+    for (const mob of mobsArr) {
+        if (mob === target || !TERMITE_SHARED_DAMAGE_TYPES.has(mob?.type)) continue;
+        if (!canTakeDamage(mob)) continue;
+        if (opts.ignoreGod !== true && mob.godMode) continue;
+        if (targetCdProp && (mob[targetCdProp] ?? 0) > 0) continue;
+        if (dist2(target.x, target.y, mob.x, mob.y) > rangeSquared) continue;
+        recipients.push(mob);
+    }
+
+    const sharedAmount = amount / recipients.length;
+    let targetDamaged = false;
+
+    for (const recipient of recipients) {
+        const didDamage = applySingleEntityDamage(recipient, sharedAmount, source, opts);
+        if (recipient === target) targetDamaged = didDamage;
+        if (didDamage && recipient.hp <= 0) recipient._sharedDamageKilled = true;
+    }
+
+    return targetDamaged;
+}
+
+function applySingleEntityDamage(target, amount, source, opts) {
     if (!canTakeDamage(target)) return false;
     if (!Number.isFinite(amount) || amount <= 0) return false;
 
@@ -5878,18 +6787,15 @@ function damagePetalSub(petal, subIndex, amount, source = null) {
     if (petal.typeId === "glass") return false; // glass petals are immune to damage
 
     const type = PetalTypes[petal.typeId];
+    const mobDamageSource = source && (
+        source.type !== undefined ||
+        source.ownerMobId !== undefined ||
+        source.targetPlayerId !== undefined
+    );
 
     // Bubble petals cannot be damaged by mobs/mob objects.
     // They can still forceReload from their own pop.
-    if (
-        type?.immuneToMobDamage &&
-        source &&
-        (
-            source.type !== undefined ||
-            source.ownerMobId !== undefined ||
-            source.targetPlayerId !== undefined
-        )
-    ) {
+    if (type?.immuneToMobDamage && mobDamageSource) {
         return false;
     }
 
@@ -5899,6 +6805,7 @@ function damagePetalSub(petal, subIndex, amount, source = null) {
     if (!Number.isFinite(amount) || amount <= 0) return false;
     if ((petal.multiHp[subIndex] ?? 0) <= 0) return false;
     if ((petal.multiDamageCd[subIndex] ?? 0) > 0) return false;
+    if (mobDamageSource && Math.random() < (type?.mobDamageAvoidChance ?? 0)) return false;
 
     petal.multiHp[subIndex] = Math.max(0, petal.multiHp[subIndex] - amount);
     petal.multiDamageCd[subIndex] = 0.12;
@@ -6013,11 +6920,29 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
     if (!petal || petal.disabledByStack || !petal.isAlive() || !canTakeDamage(target)) return false;
     if (player.isSlotStackDisabledFast?.(slotIndex) ?? isPetalSlotStackDisabled(player, slotIndex)) return false;
 
+    const targetIsPlayer = target instanceof PlayerState;
+    const targetIsRivalSummon =
+        target?.isPetalSummon &&
+        target.ownerPlayerId != null &&
+        target.ownerPlayerId !== player.id;
+
+    const corruptionActive =
+        (targetIsPlayer || targetIsRivalSummon) &&
+        playerHasCorruptionPetal(player);
+    const moonRockActive =
+        targetIsPlayer &&
+        petal?.typeId === "moonRock";
+
     if (
         target &&
         target.type !== undefined &&
-        isFriendlyFaction(player.faction, target.faction)
+        isFriendlyFaction(player.faction, target.faction) &&
+        !((corruptionActive || moonRockActive) && targetIsRivalSummon)
     ) {
+        return false;
+    }
+
+    if (targetIsPlayer && ((!corruptionActive && !moonRockActive) || target.id === player.id)) {
         return false;
     }
 
@@ -6039,27 +6964,25 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
         const subIndex = mp.index ?? 0;
 
         if ((petal.multiHp[subIndex] ?? 0) <= 0) continue;
-        if ((petal.multiHitCd[subIndex] ?? 0) > 0) continue;
 
         const tx = Number.isFinite(hitX) ? hitX : target.x;
         const ty = Number.isFinite(hitY) ? hitY : target.y;
 
         if (!circlesTouch(mp.x, mp.y, multiRadius, tx, ty, targetRadius)) continue;
 
-        // Petals are physical bodies, like the second doc.
-        // Push the target out from this exact petal body.
+        // Resolve overlap using the actual petal body so both entities move.
         if (!phasesThroughTargets && target && target.type !== undefined) {
-            const fakePetalBody = {
-                x: mp.x,
-                y: mp.y
-            };
-
             resolveCircleOverlap(
                 target,
-                fakePetalBody,
+                mp,
                 targetRadius,
                 multiRadius
             );
+        }
+
+        if ((petal.multiHitCd[subIndex] ?? 0) > 0) {
+            if (!phasesThroughTargets && target && target.type !== undefined) return true;
+            continue;
         }
 
         if (petal.typeId === "landmine" && petal.dropped) {
@@ -6072,8 +6995,10 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
 
         let didDamage = false;
 
-        if (multiDamage > 0) {
-            didDamage = applyEntityDamage(target, multiDamage, petal, {
+        const contactDamage = getPetalContactDamage(petal, petalType, target, multiDamage);
+
+        if (contactDamage > 0) {
+            didDamage = applyEntityDamage(target, contactDamage, petal, {
                 neutralAggroPlayer: player,
                 expPlayer: player
             });
@@ -6090,7 +7015,7 @@ function handlePetalEntityContact(player, slotIndex, petal, target, targetRadius
             applyMobSlow(target, slowAmount, slowDuration);
         }
 
-        damagePetalSub(petal, subIndex, target.dmg ?? 0);
+        damagePetalSub(petal, subIndex, target.dmg ?? 0, target);
 
         if (targetMobIndex != null) {
             pushDeadMob(deadIndices, targetMobIndex, target);
@@ -6122,10 +7047,9 @@ function spawnPrivateDropForPlayers(mob) {
     });
 }
 
-function tick() {
-    ensureMobs(DT);
-
+function simulateActiveMapTick() {
     refreshLists();
+    ensureMobs(DT);
 
     const plArr = playersArr;
     const mbArr = mobsArr;
@@ -6190,6 +7114,48 @@ function tick() {
     }
 
     const deadIndices = [];
+
+    // Corruption lets every living petal damage rival players.
+    // Moon Rock is also a physical petal and collides with rival players.
+    for (const attacker of plArr) {
+        if (!attacker || attacker.hp <= 0) continue;
+
+        const approximateReach =
+            attacker.petalRadius +
+            getPlayerMaxPetalReach(attacker) +
+            PLAYER.radius +
+            PETAL_WOBBLE.ampMax +
+            64;
+
+        const approximateReach2 = approximateReach * approximateReach;
+
+        for (const target of plArr) {
+            if (!target || target.hp <= 0 || target.id === attacker.id) continue;
+            if (dist2(attacker.x, attacker.y, target.x, target.y) > approximateReach2) continue;
+
+            for (let i = 0; i < attacker.petals.length; i++) {
+                const cachedPetal = attacker._petalCollisionCache?.[i];
+                if (!cachedPetal) continue;
+
+                if (
+                    handlePetalEntityContact(
+                        attacker,
+                        i,
+                        attacker.petals[i],
+                        target,
+                        PLAYER.radius,
+                        deadIndices,
+                        null,
+                        target.x,
+                        target.y,
+                        cachedPetal
+                    )
+                ) {
+                    break;
+                }
+            }
+        }
+    }
 
     if (mbArr.length && plArr.length) {
         for (let mi = 0; mi < mbArr.length; mi++) {
@@ -6273,14 +7239,30 @@ function tick() {
                         other.radius || MOB.radius
                     );
 
-                    if (canDamageFaction(mob.faction, other.faction)) {
-                        if (mob.attackCd <= 0) {
+                    const mobOwner = mob.isPetalSummon ? players.get(mob.ownerPlayerId) : null;
+                    const otherOwner = other.isPetalSummon ? players.get(other.ownerPlayerId) : null;
+
+                    const rivalPlayerSummons =
+                        mob.isPetalSummon &&
+                        other.isPetalSummon &&
+                        mob.ownerPlayerId !== other.ownerPlayerId;
+
+                    const mobCanDamageOther =
+                        canDamageFaction(mob.faction, other.faction) ||
+                        (rivalPlayerSummons && playerHasCorruptionPetal(mobOwner));
+
+                    const otherCanDamageMob =
+                        canDamageFaction(other.faction, mob.faction) ||
+                        (rivalPlayerSummons && playerHasCorruptionPetal(otherOwner));
+
+                    if (mobCanDamageOther || otherCanDamageMob) {
+                        if (otherCanDamageMob && mob.attackCd <= 0) {
                             applyEntityDamage(mob, other.dmg, other, { targetMobId: other.id });
                             mob.attackCd = 0.01;
                             pushDeadMob(deadIndices, mi, mob);
                         }
 
-                        if (other.attackCd <= 0) {
+                        if (mobCanDamageOther && other.attackCd <= 0) {
                             applyEntityDamage(other, mob.dmg, mob, { targetMobId: mob.id });
                             other.attackCd = 0.01;
                             pushDeadMob(deadIndices, mj, other);
@@ -6377,15 +7359,24 @@ function tick() {
             }
 
             // mob ↔ player
-            if (!mob.isPetalSummon) {
+            const summonOwner = mob.isPetalSummon ? players.get(mob.ownerPlayerId) : null;
+            const summonCanDamagePlayers = !!(summonOwner && playerHasCorruptionPetal(summonOwner));
+
+            if (!mob.isPetalSummon || summonCanDamagePlayers) {
                 for (const player of plArr) {
                     if (!player || player.hp <= 0) continue;
+                    if (mob.isPetalSummon && player.id === mob.ownerPlayerId) continue;
 
                     const pr = PLAYER.radius;
-                    const canDamagePlayer = canDamageFaction(mob.faction, player.faction);
-                    const canDamageMob = canDamageFaction(player.faction, mob.faction);
+                    const canDamagePlayer = mob.isPetalSummon
+                        ? summonCanDamagePlayers
+                        : canDamageFaction(mob.faction, player.faction);
 
-                    for (const part of getMobHitParts(mob)) {
+                    const canDamageMob =
+                        !mob.isPetalSummon &&
+                        canDamageFaction(player.faction, mob.faction);
+
+                    for (const part of parts) {
                         const mr = part.radius || MOB.radius;
 
                         const touchingPlayer = circlesTouch(
@@ -6442,12 +7433,27 @@ function tick() {
             continue;
         }
 
+        const projectileSourceMob = o.ownerMobId != null ? mobById.get(o.ownerMobId) : null;
+
+        const projectileOwner = projectileSourceMob?.isPetalSummon
+            ? players.get(projectileSourceMob.ownerPlayerId)
+            : null;
+
+        const corruptionSummonProjectile = !!(
+            projectileOwner &&
+            playerHasCorruptionPetal(projectileOwner)
+        );
+
         // mobObject ↔ player
         for (const p of plArr) {
             if (!p || p.hp <= 0) continue;
+            if (corruptionSummonProjectile && p.id === projectileOwner.id) continue;
 
             // Respect faction rules for projectiles as well.
-            if (!canDamageFaction(o.faction, p.faction)) continue;
+            if (
+                !canDamageFaction(o.faction, p.faction) &&
+                !(corruptionSummonProjectile && p.id !== projectileOwner.id)
+            ) continue;
 
             if (circlesTouch(o.x, o.y, o.radius, p.x, p.y, PLAYER.radius)) {
                 if (applyEntityDamage(p, o.dmg, o)) {
@@ -6531,6 +7537,10 @@ function tick() {
         }
     }
 
+    for (let i = 0; i < mobs.length; i++) {
+        if (mobs[i]?._sharedDamageKilled) deadIndices.push(i);
+    }
+
     const uniqueDeadIndices = [...new Set(deadIndices)]
         .filter(i => Number.isInteger(i) && i >= 0 && i < mobs.length)
         .sort((a, b) => b - a);
@@ -6538,6 +7548,7 @@ function tick() {
     for (const idx of uniqueDeadIndices) {
         const mob = mobs[idx];
         if (!mob) continue;
+        mob._sharedDamageKilled = false;
 
         if (!mob._expAwarded && mob.lastHitPlayerId != null && !mob.isPetalSummon) {
             const killer = players.get(mob.lastHitPlayerId);
@@ -6642,34 +7653,59 @@ function tick() {
         }
     }
 
-    tickCount++;
+}
 
+function sendSnapshots() {
     const MAX_WS_BUFFER = 2 * 1024 * 1024; // 2 MB
 
-    if (tickCount % SNAPSHOT_EVERY_TICKS === 0 && sockets.size > 0) {
+    for (const runtime of mapRuntimes.values()) {
+        if (runtime.players.size === 0) continue;
+
+        activateMap(runtime);
+        refreshLists();
         const shared = buildSharedSnapshotData();
 
         for (const [ws, playerId] of sockets.entries()) {
-            const player = players.get(playerId);
+            const player = runtime.players.get(playerId);
             if (!player || ws.readyState !== WebSocket.OPEN) continue;
 
-            // Drop clients that are falling behind
             if (ws.bufferedAmount > MAX_WS_BUFFER) {
                 console.warn(`Dropping slow client ${player.name || playerId} (${ws.bufferedAmount} bytes buffered)`);
                 sockets.delete(ws);
-                players.delete(playerId);
+                allPlayers.delete(playerId);
+                runtime.players.delete(playerId);
                 ws.terminate();
                 continue;
             }
 
             const msg = makeSnapshot(player, shared);
-
             ws.send(msg, { compress: true }, (err) => {
                 if (err) {
                     console.warn(`Snapshot send failed for ${player.name || playerId}:`, err.message);
                 }
             });
         }
+
+        runtime.worldJSONCache = worldJSONCache;
+    }
+}
+
+function tick() {
+    for (const runtime of mapRuntimes.values()) {
+        if (runtime.players.size === 0) continue;
+
+        activateMap(runtime);
+        simulateActiveMapTick();
+        runtime.mobSpawnAcc = mobSpawnAcc;
+        runtime.mobSpawnWarmup = mobSpawnWarmup;
+        runtime.worldJSONCache = worldJSONCache;
+    }
+
+    transferPlayersThroughPortals();
+
+    tickCount++;
+    if (tickCount % SNAPSHOT_EVERY_TICKS === 0 && sockets.size > 0) {
+        sendSnapshots();
     }
 }
 
@@ -6713,40 +7749,30 @@ wss.on("connection", (ws) => {
         }
 
         const pid = sockets.get(ws);
-        let p = pid ? players.get(pid) : null;
+        let p = pid ? allPlayers.get(pid) : null;
 
         if (msg.t === "join") {
             if (!p) {
                 const id = nextPlayerId++;
+                const initialRuntime =
+                    mapRuntimes.get(path.basename(MAP_FILE).toLowerCase()) ||
+                    mapRuntimes.get("map1.tmj");
+                activateMap(initialRuntime);
                 p = new PlayerState(id, msg.username);
-                players.set(id, p);
+                allPlayers.set(id, p);
+                initialRuntime.players.set(id, p);
                 sockets.set(ws, id);
             } else {
                 p.name = cleanPlayerName(msg.username, p.id);
             }
 
-            const hello = { t: "hello", id: p.id, name: p.name };
-            if (currentMapData) {
-                hello.map = {
-                    width: currentMapData.width,
-                    height: currentMapData.height,
-                    tilewidth: currentMapData.tilewidth,
-                    tileheight: currentMapData.tileheight,
-                    biome: currentMapData.biome || "garden"
-                };
-            }
-            if (spawnObjects.length > 0) {
-                hello.spawn = spawnObjects.map(o => ({ polygon: o.polygon, x: o.offsetX, y: o.offsetY }));
-            }
-            if (wallTiles) {
-                hello.walls = {
-                    width: wallTiles.width,
-                    height: wallTiles.height,
-                    tilewidth: wallTiles.tilewidth,
-                    tileheight: wallTiles.tileheight,
-                    data: wallTiles.data
-                };
-            }
+            const runtime = mapRuntimes.get(p.mapId);
+            const hello = {
+                t: "hello",
+                id: p.id,
+                name: p.name,
+                ...getMapClientData(runtime)
+            };
 
             ws.send(JSON.stringify(hello));
             ws.send(JSON.stringify({
@@ -6757,6 +7783,7 @@ wss.on("connection", (ws) => {
         }
 
         if (!p) return;
+        activateMap(mapRuntimes.get(p.mapId));
 
         if (msg.t === "chat_send") {
             const now = Date.now();
@@ -6792,8 +7819,9 @@ wss.on("connection", (ws) => {
             const my = Number(msg.mouseY);
 
             if (Number.isFinite(mx) && Number.isFinite(my)) {
-                p.input.mouseX = clamp(mx, 0, WORLD.w);
-                p.input.mouseY = clamp(my, 0, WORLD.h);
+                const runtime = mapRuntimes.get(p.mapId);
+                p.input.mouseX = clamp(mx, 0, runtime.world.w);
+                p.input.mouseY = clamp(my, 0, runtime.world.h);
             }
 
             return;
@@ -6864,7 +7892,7 @@ wss.on("connection", (ws) => {
                     }
                     p.snapPetalsToTargets();
                 }
-            } catch (e) {}
+            } catch (e) { }
 
             ws.send(JSON.stringify({
                 t: "buy_talent_result",
@@ -7002,7 +8030,11 @@ wss.on("connection", (ws) => {
     ws.on("close", () => {
         const pid = sockets.get(ws);
         sockets.delete(ws);
-        if (pid) players.delete(pid);
+        if (pid) {
+            const player = allPlayers.get(pid);
+            if (player) mapRuntimes.get(player.mapId)?.players.delete(pid);
+            allPlayers.delete(pid);
+        }
     });
 });
 
