@@ -8,7 +8,7 @@ const path = require("path");
 const { PETAL, PETAL_RARITY, PETAL_RARITY_SCALE, PetalTypes, MOB, FACTION, sizeScaling, hpScaling, MobTypes, MobObjectTypes, TALENT_CONFIG } = require("./staticdata");
 
 const PORT = process.env.PORT || 3000;
-const MAP_FILE = process.env.MAP_FILE || "maps/gardenV2.tmj";
+const MAP_FILE = process.env.MAP_FILE || "maps/gardenV3.tmj";
 
 // -------------------- Game Config --------------------
 const TICK_RATE = 20;
