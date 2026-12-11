@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"name": "petal-proto",
+			"path": ".."
+		},
+		{
+			"name": "public",
+			"path": "../../../../Downloads/public"
+		}
+	],
+	"settings": {}
+}

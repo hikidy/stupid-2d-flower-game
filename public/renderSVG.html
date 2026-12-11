@@ -1,0 +1,1334 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVG to JS PATH Converter</title>
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    padding: 25px;
+    background: #171717;
+    color: #eee;
+    font-family: Arial, sans-serif;
+}
+
+.container {
+    max-width: 1100px;
+    margin: auto;
+}
+
+h1 { margin-top: 0; }
+
+textarea, input, select {
+    width: 100%;
+    background: #242424;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 6px;
+    padding: 12px;
+    font-family: monospace;
+    outline: none;
+}
+
+textarea {
+    resize: vertical;
+    min-height: 250px;
+    line-height: 1.5;
+}
+
+#output { min-height: 350px; }
+
+label {
+    display: block;
+    margin: 16px 0 7px;
+    font-weight: bold;
+}
+
+button, .upload {
+    display: inline-block;
+    background: #454545;
+    color: white;
+    border: 0;
+    padding: 11px 17px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    margin: 8px 5px 8px 0;
+}
+
+button:hover, .upload:hover {
+    background: #606060;
+}
+
+.primary { background: #2677d9; }
+.primary:hover { background: #388cf0; }
+
+input[type=file] { display: none; }
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+
+.section { margin-top: 25px; }
+
+.center-settings {
+    padding: 15px;
+    background: #202020;
+    border: 1px solid #444;
+    border-radius: 7px;
+    margin-top: 12px;
+}
+
+.center-settings label:first-child { margin-top: 0; }
+
+.option {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: normal;
+    margin: 10px 0;
+}
+
+.option input { width: auto; }
+
+.hidden { display: none; }
+
+.hint {
+    color: #999;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.status {
+    color: #aaa;
+    margin: 10px 0;
+}
+
+.preview {
+    background: #222;
+    border: 1px solid #444;
+    border-radius: 6px;
+    padding: 15px;
+    overflow: auto;
+    margin-top: 10px;
+    min-height: 100px;
+}
+
+.preview svg {
+    display: block;
+    width: 100%;
+    height: 350px;
+}
+
+.preview-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 15px;
+    margin-top: 15px;
+}
+
+.preview-title {
+    color: #bbb;
+    font-size: 14px;
+    font-weight: bold;
+    margin-bottom: 8px;
+}
+
+.path-info {
+    color: #00d9ff;
+    font-family: monospace;
+    font-size: 13px;
+    margin-top: 8px;
+}
+
+.preview-placeholder {
+    color: #777;
+    padding: 30px 10px;
+    text-align: center;
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<h1>SVG → JS PATH Converter</h1>
+<p>Convert SVG drawings into JavaScript path arrays.</p>
+
+<label>SVG Input</label>
+<textarea id="svgInput" placeholder="Paste your SVG code here..."></textarea>
+
+<div class="controls">
+    <label class="upload">
+        Upload SVG
+        <input type="file" id="fileInput" accept=".svg,image/svg+xml">
+    </label>
+    <button onclick="loadPreview()">Preview SVG</button>
+</div>
+
+<div class="section">
+
+    <label>JavaScript Variable Name</label>
+    <input id="variableName" value="PATH">
+
+    <div class="center-settings">
+
+        <label>Center Drawing</label>
+        <select id="centerMode">
+            <option value="none">Don't center</option>
+            <option value="drawing">Center drawing on origin (0, 0)</option>
+            <option value="path">Center using a selected path</option>
+        </select>
+
+        <div id="pathSelectRow" class="hidden">
+            <label>Select Center Path</label>
+            <select id="centerPath"></select>
+
+            <div class="preview-grid">
+                <div>
+                    <div class="preview-title">
+                        Selected Path — Isolated Preview
+                    </div>
+                    <div class="preview" id="selectedPreview">
+                        <div class="preview-placeholder">
+                            Select a path to see its preview.
+                        </div>
+                    </div>
+                    <div class="path-info" id="pathInfo"></div>
+                </div>
+            </div>
+        </div>
+
+        <p class="hint">
+            The selected path's bounding-box center will be
+            positioned at (0, 0). All other paths move accordingly.
+        </p>
+    </div>
+
+    <label>Options</label>
+
+    <label class="option">
+        <input type="checkbox" id="includeStyle" checked>
+        Include fill and stroke attributes
+    </label>
+
+    <label class="option">
+        <input type="checkbox" id="includeWidth" checked>
+        Include stroke width
+    </label>
+
+    <button class="primary" onclick="convertSVG()">Convert to JS</button>
+</div>
+
+<div class="section">
+
+    <label>JavaScript Output</label>
+    <textarea id="output" readonly placeholder="Converted JavaScript will appear here..."></textarea>
+
+    <div class="controls">
+        <button class="primary" onclick="copyOutput()">Copy Code</button>
+        <button onclick="clearAll()">Clear</button>
+    </div>
+
+    <div class="status" id="status"></div>
+</div>
+
+<div class="section">
+    <label>SVG Preview</label>
+    <div class="preview" id="preview">
+        <div class="preview-placeholder">
+            SVG preview will appear here.
+        </div>
+    </div>
+    <div class="path-info" id="previewInfo"></div>
+</div>
+
+</div>
+
+<script>
+const svgInput = document.getElementById("svgInput");
+const output = document.getElementById("output");
+const status = document.getElementById("status");
+
+const SHAPES =
+    "path, rect, circle, ellipse, line, polygon, polyline";
+
+// --------------------------------------------------
+// PARSING
+// --------------------------------------------------
+
+function parseSVG() {
+    const source = svgInput.value.trim();
+
+    if (!source) {
+        throw new Error("Paste or upload an SVG first.");
+    }
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(source, "image/svg+xml");
+
+    if (doc.querySelector("parsererror")) {
+        throw new Error("Invalid SVG XML.");
+    }
+
+    const svg = doc.documentElement;
+
+    if (svg.localName !== "svg") {
+        throw new Error("The input must contain an SVG element.");
+    }
+
+    return { doc, svg };
+}
+
+function createMeasurementSVG() {
+    const { svg } = parseSVG();
+
+    const clone = svg.cloneNode(true);
+
+    clone.style.position = "absolute";
+    clone.style.left = "-100000px";
+    clone.style.top = "0";
+    clone.style.visibility = "hidden";
+    clone.style.pointerEvents = "none";
+    clone.style.overflow = "visible";
+
+    document.body.appendChild(clone);
+
+    return {
+        clone,
+        coordinateRoot: clone,
+        elements: [...clone.querySelectorAll(SHAPES)]
+    };
+}
+
+// Returns the element's complete local-to-root SVG transformation matrix.
+// This includes transforms inherited from every parent <g>.
+function getElementMatrix(element, coordinateRoot) {
+    const rootMatrix = coordinateRoot.getScreenCTM();
+    const elementMatrix = element.getScreenCTM();
+
+    if (!rootMatrix || !elementMatrix) {
+        throw new Error("Couldn't calculate SVG transformations.");
+    }
+
+    const matrix = rootMatrix.inverse().multiply(elementMatrix);
+
+    return [
+        matrix.a, matrix.b,
+        matrix.c, matrix.d,
+        matrix.e, matrix.f
+    ];
+}
+
+function transformPoint(x, y, matrix) {
+    const [a, b, c, d, e, f] = matrix;
+    return {
+        x: a * x + c * y + e,
+        y: b * x + d * y + f
+    };
+}
+
+function getElementBounds(element, coordinateRoot) {
+    try {
+        const box = element.getBBox();
+        const matrix = getElementMatrix(element, coordinateRoot);
+
+        const corners = [
+            [box.x, box.y],
+            [box.x + box.width, box.y],
+            [box.x, box.y + box.height],
+            [box.x + box.width, box.y + box.height]
+        ].map(([x, y]) => transformPoint(x, y, matrix));
+
+        const xs = corners.map(point => point.x);
+        const ys = corners.map(point => point.y);
+        const minX = Math.min(...xs);
+        const minY = Math.min(...ys);
+        const maxX = Math.max(...xs);
+        const maxY = Math.max(...ys);
+
+        return {
+            x: minX,
+            y: minY,
+            width: maxX - minX,
+            height: maxY - minY
+        };
+    } catch {
+        return null;
+    }
+}
+
+function getCombinedBounds(elements, coordinateRoot) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const element of elements) {
+        const box = getElementBounds(element, coordinateRoot);
+        if (!box) continue;
+
+        minX = Math.min(minX, box.x);
+        minY = Math.min(minY, box.y);
+        maxX = Math.max(maxX, box.x + box.width);
+        maxY = Math.max(maxY, box.y + box.height);
+    }
+
+    if (!Number.isFinite(minX)) {
+        throw new Error("Couldn't measure the drawing.");
+    }
+
+    return {
+        x: minX,
+        y: minY,
+        width: maxX - minX,
+        height: maxY - minY
+    };
+}
+
+// --------------------------------------------------
+// PATH SELECTION
+// --------------------------------------------------
+
+function refreshCenterOptions() {
+    let measurement;
+
+    try {
+        measurement = createMeasurementSVG();
+
+        const select = document.getElementById("centerPath");
+        const previous = select.value;
+
+        select.replaceChildren();
+
+        measurement.elements.forEach((element, i) => {
+            const option = document.createElement("option");
+
+            const id = element.getAttribute("id");
+
+            option.value = String(i);
+            option.textContent =
+                `Path ${i + 1} — <${element.localName}>` +
+                (id ? ` (${id})` : "");
+
+            select.appendChild(option);
+        });
+
+        if ([...select.options].some(o => o.value === previous)) {
+            select.value = previous;
+        }
+
+    } catch (err) {
+        status.textContent = err.message;
+    } finally {
+        if (measurement) measurement.clone.remove();
+    }
+}
+
+// Update when a different path is selected.
+document.getElementById("centerPath").addEventListener("change", () => {
+    updatePreviews();
+});
+
+document.getElementById("centerMode").addEventListener("change", e => {
+    document.getElementById("pathSelectRow").classList.toggle(
+        "hidden",
+        e.target.value !== "path"
+    );
+
+    updatePreviews();
+});
+
+// --------------------------------------------------
+// PREVIEW HIGHLIGHTING
+// --------------------------------------------------
+
+
+function preparePreviewSVG(svg) {
+    // Undo the hidden/off-screen measurement settings.
+    svg.style.position = "relative";
+    svg.style.left = "auto";
+    svg.style.top = "auto";
+    svg.style.visibility = "visible";
+    svg.style.pointerEvents = "auto";
+    svg.style.overflow = "visible";
+
+    // Make the preview visible and properly sized.
+    svg.style.display = "block";
+    svg.style.width = "100%";
+    svg.style.height = "350px";
+    svg.style.maxWidth = "100%";
+
+    svg.setAttribute(
+        "preserveAspectRatio",
+        "xMidYMid meet"
+    );
+}
+
+// Highlight the selected path in the complete drawing.
+function createHighlightedPreview(measurement, selectedIndex) {
+    const clone = measurement.clone.cloneNode(true);
+    const elements = [...clone.querySelectorAll(SHAPES)];
+
+    elements.forEach((element, i) => {
+        element.style.opacity = "0.2";
+
+        if (i === selectedIndex) {
+            element.style.opacity = "1";
+            element.style.stroke = "#00d9ff";
+            element.style.strokeWidth = "4";
+            element.style.strokeLinejoin = "round";
+            element.style.strokeLinecap = "round";
+            element.style.vectorEffect = "non-scaling-stroke";
+            element.style.filter =
+                "drop-shadow(0 0 4px #00d9ff)";
+        }
+    });
+
+    preparePreviewSVG(clone);
+
+    return clone;
+}
+
+// Show only the selected path, automatically zoomed in.
+function createIsolatedPreview(measurement, selectedIndex) {
+    const sourceRoot = measurement.clone;
+    const elements = [...sourceRoot.querySelectorAll(SHAPES)];
+    const selected = elements[selectedIndex];
+
+    if (!selected) return null;
+
+    const NS = "http://www.w3.org/2000/svg";
+
+    // Create a completely fresh SVG.
+    const clone = document.createElementNS(NS, "svg");
+
+    // Preserve the original SVG attributes, except hidden preview styling.
+    for (const attr of sourceRoot.attributes) {
+        if (attr.name !== "style") {
+            clone.setAttribute(attr.name, attr.value);
+        }
+    }
+
+    // Preserve definitions and CSS needed by the selected path.
+    for (const child of sourceRoot.children) {
+        if (
+            child.localName === "defs" ||
+            child.localName === "style"
+        ) {
+            clone.appendChild(child.cloneNode(true));
+        }
+    }
+
+    // Clone the selected shape.
+    const selectedCopy = selected.cloneNode(true);
+
+    // Give it a cyan outline.
+    selectedCopy.style.setProperty(
+        "stroke", "#00d9ff", "important"
+    );
+
+    selectedCopy.style.setProperty(
+        "stroke-width", "4", "important"
+    );
+
+    selectedCopy.style.setProperty(
+        "stroke-linecap", "round", "important"
+    );
+
+    selectedCopy.style.setProperty(
+        "stroke-linejoin", "round", "important"
+    );
+
+    selectedCopy.style.setProperty(
+        "vector-effect", "non-scaling-stroke", "important"
+    );
+
+    selectedCopy.style.setProperty(
+        "filter", "drop-shadow(0 0 5px #00d9ff)"
+    );
+
+    // Reconstruct the parent groups.
+    // This preserves nested transforms and group styling.
+    let branch = selectedCopy;
+    let parent = selected.parentElement;
+
+    while (parent && parent !== sourceRoot) {
+        const wrapper = parent.cloneNode(false);
+
+        wrapper.appendChild(branch);
+        branch = wrapper;
+
+        parent = parent.parentElement;
+    }
+
+    clone.appendChild(branch);
+
+    // Calculate the selected path's bounding box
+    // in the root SVG's coordinate system.
+    const box = selected.getBBox();
+
+    let bounds = {
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height
+    };
+
+    try {
+        const rootMatrix = sourceRoot.getScreenCTM();
+        const elementMatrix = selected.getScreenCTM();
+
+        if (rootMatrix && elementMatrix) {
+            const matrix = rootMatrix.inverse().multiply(
+                elementMatrix
+            );
+
+            const corners = [
+                [box.x, box.y],
+                [box.x + box.width, box.y],
+                [box.x, box.y + box.height],
+                [box.x + box.width, box.y + box.height]
+            ].map(([x, y]) => {
+                const point = sourceRoot.createSVGPoint();
+
+                point.x = x;
+                point.y = y;
+
+                return point.matrixTransform(matrix);
+            });
+
+            const xs = corners.map(p => p.x);
+            const ys = corners.map(p => p.y);
+
+            const minX = Math.min(...xs);
+            const minY = Math.min(...ys);
+            const maxX = Math.max(...xs);
+            const maxY = Math.max(...ys);
+
+            bounds = {
+                x: minX,
+                y: minY,
+                width: maxX - minX,
+                height: maxY - minY
+            };
+        }
+    } catch (err) {
+        console.warn("Could not transform path bounds:", err);
+    }
+
+    // Automatically zoom in on the selected path.
+    const padding = Math.max(
+        Math.max(bounds.width, bounds.height) * 0.15,
+        8
+    );
+
+    clone.setAttribute(
+        "viewBox",
+        [
+            bounds.x - padding,
+            bounds.y - padding,
+            Math.max(bounds.width, 1) + padding * 2,
+            Math.max(bounds.height, 1) + padding * 2
+        ].join(" ")
+    );
+
+    // Make the isolated SVG visible.
+    preparePreviewSVG(clone);
+
+    return clone;
+}
+
+function updatePreviews() {
+    let measurement;
+
+    try {
+        measurement = createMeasurementSVG();
+
+        const mode = document.getElementById("centerMode").value;
+
+        const mainPreview = document.getElementById("preview");
+        const selectedPreview =
+            document.getElementById("selectedPreview");
+
+        mainPreview.replaceChildren();
+        selectedPreview.replaceChildren();
+
+        const selectedIndex = Number(
+            document.getElementById("centerPath").value
+        );
+
+        const selected = measurement.elements[selectedIndex];
+
+        // Center of the complete visible drawing, after SVG/group transforms.
+        const drawingBounds = getCombinedBounds(
+            measurement.elements,
+            measurement.coordinateRoot
+        );
+        const drawingCenter = {
+            x: drawingBounds.x + drawingBounds.width / 2,
+            y: drawingBounds.y + drawingBounds.height / 2
+        };
+        const centerText = `SVG center: (${formatNumber(drawingCenter.x)}, ${formatNumber(drawingCenter.y)})`;
+
+        if (mode === "path" && selected) {
+
+            // Full drawing with selected path highlighted.
+            const fullClone = createHighlightedPreview(
+                measurement,
+                selectedIndex
+            );
+
+            mainPreview.appendChild(fullClone);
+
+            // Isolated enlarged path preview.
+            const isolatedClone = createIsolatedPreview(
+                measurement,
+                selectedIndex
+            );
+
+            if (isolatedClone) {
+                selectedPreview.appendChild(isolatedClone);
+            }
+
+            const id = selected.getAttribute("id");
+
+            const info =
+                `Path ${selectedIndex + 1} · <${selected.localName}>` +
+                (id ? ` · ID: ${id}` : "");
+
+            document.getElementById("pathInfo").textContent = info;
+            document.getElementById("previewInfo").textContent =
+                `Cyan outline = path selected for centering. | ${centerText}`;
+
+        } else {
+            const fullClone = measurement.clone.cloneNode(true);
+
+            preparePreviewSVG(fullClone);
+            mainPreview.appendChild(fullClone);
+
+            selectedPreview.innerHTML =
+                '<div class="preview-placeholder">Enable selected-path centering to see a path preview.</div>';
+
+            document.getElementById("pathInfo").textContent = "";
+            document.getElementById("previewInfo").textContent = centerText;
+        }
+
+    } catch (err) {
+        status.textContent = err.message;
+    } finally {
+        if (measurement) measurement.clone.remove();
+    }
+}
+
+// --------------------------------------------------
+// SVG CONVERSION
+// --------------------------------------------------
+
+function getStyle(element, property, fallback) {
+    const computed = getComputedStyle(element)
+        .getPropertyValue(property)
+        .trim();
+
+    if (computed) return computed;
+
+    const inline = element.style.getPropertyValue(property);
+
+    if (inline) return inline.trim();
+
+    const attr = element.getAttribute(property);
+
+    return attr === null ? fallback : attr;
+}
+
+function colorToHex(value) {
+    const match = value.trim().match(/^rgba?\((.*)\)$/i);
+    if (!match) return value;
+
+    const colorParts = match[1].split(/\s*\/\s*/);
+    const channels = colorParts[0].includes(",")
+        ? colorParts[0].split(",").map(part => part.trim())
+        : colorParts[0].trim().split(/\s+/);
+
+    let alpha = colorParts[1] ?? null;
+    if (channels.length === 4 && alpha === null) {
+        alpha = channels.pop();
+    }
+    if (channels.length !== 3) return value;
+
+    const toByte = part => {
+        const numeric = Number.parseFloat(part);
+        if (!Number.isFinite(numeric)) return null;
+        const scaled = part.endsWith("%") ? numeric * 255 / 100 : numeric;
+        return Math.max(0, Math.min(255, Math.round(scaled)));
+    };
+
+    const rgb = channels.map(toByte);
+    if (rgb.some(channel => channel === null)) return value;
+
+    let hex = "#" + rgb.map(channel => channel.toString(16).padStart(2, "0")).join("");
+
+    if (alpha !== null) {
+        const numericAlpha = Number.parseFloat(alpha);
+        if (!Number.isFinite(numericAlpha)) return value;
+        const scaledAlpha = alpha.endsWith("%") ? numericAlpha / 100 : numericAlpha;
+        const alphaByte = Math.max(0, Math.min(255, Math.round(scaledAlpha * 255)));
+        hex += alphaByte.toString(16).padStart(2, "0");
+    }
+
+    return hex;
+}
+
+function number(value) {
+    const n = parseFloat(value);
+    return Number.isFinite(n) ? n : 0;
+}
+
+function formatNumber(n) {
+    if (Math.abs(n) < 0.0000000001) return "0";
+    return String(Number(n.toFixed(10)));
+}
+
+function pointsToPath(points, close) {
+    const nums = points.trim().split(/[\s,]+/).map(Number);
+
+    if (nums.length < 4 || nums.length % 2 !== 0) return "";
+
+    let d = `M ${nums[0]},${nums[1]}`;
+
+    for (let i = 2; i < nums.length; i += 2) {
+        d += ` L ${nums[i]},${nums[i + 1]}`;
+    }
+
+    if (close) d += " Z";
+
+    return d;
+}
+
+function shapeToPath(el) {
+    const tag = el.localName;
+
+    switch (tag) {
+        case "path":
+            return el.getAttribute("d") || "";
+
+        case "rect": {
+            const x = number(el.getAttribute("x"));
+            const y = number(el.getAttribute("y"));
+            const w = number(el.getAttribute("width"));
+            const h = number(el.getAttribute("height"));
+            const rx = number(el.getAttribute("rx"));
+            const ry = number(el.getAttribute("ry"));
+
+            if (!rx && !ry) {
+                return `M ${x},${y} h ${w} v ${h} h ${-w} Z`;
+            }
+
+            const rX = Math.min(rx || ry, w / 2);
+            const rY = Math.min(ry || rx, h / 2);
+
+            return `M ${x+rX},${y} H ${x+w-rX} Q ${x+w},${y} ${x+w},${y+rY} V ${y+h-rY} Q ${x+w},${y+h} ${x+w-rX},${y+h} H ${x+rX} Q ${x},${y+h} ${x},${y+h-rY} V ${y+rY} Q ${x},${y} ${x+rX},${y} Z`;
+        }
+
+        case "circle": {
+            const cx = number(el.getAttribute("cx"));
+            const cy = number(el.getAttribute("cy"));
+            const r = number(el.getAttribute("r"));
+
+            return `M ${cx-r},${cy} a ${r},${r} 0 1,0 ${2*r},0 a ${r},${r} 0 1,0 ${-2*r},0 Z`;
+        }
+
+        case "ellipse": {
+            const cx = number(el.getAttribute("cx"));
+            const cy = number(el.getAttribute("cy"));
+            const rx = number(el.getAttribute("rx"));
+            const ry = number(el.getAttribute("ry"));
+
+            return `M ${cx-rx},${cy} a ${rx},${ry} 0 1,0 ${2*rx},0 a ${rx},${ry} 0 1,0 ${-2*rx},0 Z`;
+        }
+
+        case "line": {
+            const x1 = number(el.getAttribute("x1"));
+            const y1 = number(el.getAttribute("y1"));
+            const x2 = number(el.getAttribute("x2"));
+            const y2 = number(el.getAttribute("y2"));
+
+            return `M ${x1},${y1} L ${x2},${y2}`;
+        }
+
+        case "polygon":
+            return pointsToPath(el.getAttribute("points") || "", true);
+
+        case "polyline":
+            return pointsToPath(el.getAttribute("points") || "", false);
+
+        default:
+            return null;
+    }
+}
+
+// --------------------------------------------------
+// TRANSLATE PATH COORDINATES
+// --------------------------------------------------
+
+function transformPathData(d, matrix) {
+    const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?/g) || [];
+    const output = [];
+    const argCounts = {
+        M: 2, L: 2, H: 1, V: 1,
+        C: 6, S: 4, Q: 4, T: 2,
+        A: 7, Z: 0
+    };
+
+    let index = 0;
+    let command = null;
+    let x = 0;
+    let y = 0;
+    let startX = 0;
+    let startY = 0;
+    let previousCommand = null;
+    let previousCubicControl = null;
+    let previousQuadraticControl = null;
+
+    const fmt = formatNumber;
+    const isCommand = token => /^[a-zA-Z]$/.test(token);
+    const relativePoint = (px, py, relative) => ({
+        x: px + (relative ? x : 0),
+        y: py + (relative ? y : 0)
+    });
+    const pointString = point => `${fmt(point.x)},${fmt(point.y)}`;
+
+    function readNumbers(count) {
+        if (index + count > tokens.length) {
+            throw new Error("Invalid SVG path data.");
+        }
+
+        const values = [];
+        for (let j = 0; j < count; j++) {
+            const token = tokens[index++];
+            if (isCommand(token)) {
+                throw new Error("Incomplete SVG path command.");
+            }
+            const value = Number(token);
+            if (!Number.isFinite(value)) {
+                throw new Error("Invalid number in SVG path.");
+            }
+            values.push(value);
+        }
+        return values;
+    }
+
+    function transformArc(rx, ry, rotation) {
+        rx = Math.abs(rx);
+        ry = Math.abs(ry);
+
+        if (rx === 0 || ry === 0) {
+            return { rx: 0, ry: 0, rotation: 0 };
+        }
+
+        const [a, b, c, dd] = matrix;
+        const angle = rotation * Math.PI / 180;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+
+        // Transform the two radius-axis vectors, then diagonalize
+        // their covariance matrix to recover the transformed ellipse.
+        const ux = a * rx * cos + c * rx * sin;
+        const uy = b * rx * cos + dd * rx * sin;
+        const vx = a * -ry * sin + c * ry * cos;
+        const vy = b * -ry * sin + dd * ry * cos;
+
+        const s00 = ux * ux + vx * vx;
+        const s01 = ux * uy + vx * vy;
+        const s11 = uy * uy + vy * vy;
+        const delta = Math.sqrt(
+            Math.max(0, (s00 - s11) ** 2 + 4 * s01 * s01)
+        );
+
+        const lambda1 = Math.max(0, (s00 + s11 + delta) / 2);
+        const lambda2 = Math.max(0, (s00 + s11 - delta) / 2);
+        const majorRadius = Math.sqrt(lambda1);
+        const minorRadius = Math.sqrt(lambda2);
+        const majorAngle = 0.5 * Math.atan2(2 * s01, s00 - s11);
+
+        return {
+            rx: majorRadius,
+            ry: minorRadius,
+            rotation: majorAngle * 180 / Math.PI
+        };
+    }
+
+    while (index < tokens.length) {
+        if (isCommand(tokens[index])) {
+            command = tokens[index++];
+        } else if (!command) {
+            throw new Error("Missing SVG path command.");
+        }
+
+        const upper = command.toUpperCase();
+        const relative = command !== upper;
+        const count = argCounts[upper];
+
+        if (count === undefined) {
+            throw new Error("Unsupported path command: " + command);
+        }
+
+        if (upper === "Z") {
+            output.push("Z");
+            x = startX;
+            y = startY;
+            previousCommand = "Z";
+            previousCubicControl = null;
+            previousQuadraticControl = null;
+            command = null;
+            continue;
+        }
+
+        if (index >= tokens.length || isCommand(tokens[index])) {
+            throw new Error("Missing path coordinates.");
+        }
+
+        const values = readNumbers(count);
+        let segment = "";
+
+        switch (upper) {
+            case "M":
+            case "L":
+            case "T": {
+                const end = relativePoint(values[0], values[1], relative);
+                const p = transformPoint(end.x, end.y, matrix);
+
+                if (upper === "M") {
+                    segment = `M ${pointString(p)}`;
+                    startX = end.x;
+                    startY = end.y;
+                    command = relative ? "l" : "L";
+                } else if (upper === "T") {
+                    const control = (previousCommand === "Q" || previousCommand === "T")
+                        && previousQuadraticControl
+                        ? {
+                            x: 2 * x - previousQuadraticControl.x,
+                            y: 2 * y - previousQuadraticControl.y
+                        }
+                        : { x, y };
+                    const tc = transformPoint(control.x, control.y, matrix);
+                    segment = `Q ${pointString(tc)} ${pointString(p)}`;
+                    previousQuadraticControl = control;
+                } else {
+                    segment = `L ${pointString(p)}`;
+                }
+
+                x = end.x;
+                y = end.y;
+                previousCommand = upper;
+                if (upper !== "T") previousQuadraticControl = null;
+                previousCubicControl = null;
+                break;
+            }
+
+            case "H":
+            case "V": {
+                const end = upper === "H"
+                    ? { x: values[0] + (relative ? x : 0), y }
+                    : { x, y: values[0] + (relative ? y : 0) };
+                const p = transformPoint(end.x, end.y, matrix);
+                segment = `L ${pointString(p)}`;
+                x = end.x;
+                y = end.y;
+                previousCommand = upper;
+                previousCubicControl = null;
+                previousQuadraticControl = null;
+                break;
+            }
+
+            case "C": {
+                const c1 = relativePoint(values[0], values[1], relative);
+                const c2 = relativePoint(values[2], values[3], relative);
+                const end = relativePoint(values[4], values[5], relative);
+                const p1 = transformPoint(c1.x, c1.y, matrix);
+                const p2 = transformPoint(c2.x, c2.y, matrix);
+                const p3 = transformPoint(end.x, end.y, matrix);
+                segment = `C ${pointString(p1)} ${pointString(p2)} ${pointString(p3)}`;
+                x = end.x;
+                y = end.y;
+                previousCubicControl = c2;
+                previousQuadraticControl = null;
+                previousCommand = "C";
+                break;
+            }
+
+            case "S": {
+                const c1 = (previousCommand === "C" || previousCommand === "S")
+                    && previousCubicControl
+                    ? {
+                        x: 2 * x - previousCubicControl.x,
+                        y: 2 * y - previousCubicControl.y
+                    }
+                    : { x, y };
+                const c2 = relativePoint(values[0], values[1], relative);
+                const end = relativePoint(values[2], values[3], relative);
+                const p1 = transformPoint(c1.x, c1.y, matrix);
+                const p2 = transformPoint(c2.x, c2.y, matrix);
+                const p3 = transformPoint(end.x, end.y, matrix);
+                segment = `C ${pointString(p1)} ${pointString(p2)} ${pointString(p3)}`;
+                x = end.x;
+                y = end.y;
+                previousCubicControl = c2;
+                previousQuadraticControl = null;
+                previousCommand = "S";
+                break;
+            }
+
+            case "Q": {
+                const control = relativePoint(values[0], values[1], relative);
+                const end = relativePoint(values[2], values[3], relative);
+                const p1 = transformPoint(control.x, control.y, matrix);
+                const p2 = transformPoint(end.x, end.y, matrix);
+                segment = `Q ${pointString(p1)} ${pointString(p2)}`;
+                x = end.x;
+                y = end.y;
+                previousQuadraticControl = control;
+                previousCubicControl = null;
+                previousCommand = "Q";
+                break;
+            }
+
+            case "A": {
+                const end = relativePoint(values[5], values[6], relative);
+                const p = transformPoint(end.x, end.y, matrix);
+                const arc = transformArc(values[0], values[1], values[2]);
+                const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+                const sweep = determinant < 0 ? 1 - values[4] : values[4];
+
+                if (arc.rx < 1e-12 || arc.ry < 1e-12) {
+                    segment = `L ${pointString(p)}`;
+                } else {
+                    segment =
+                        `A ${fmt(arc.rx)} ${fmt(arc.ry)} ${fmt(arc.rotation)} ` +
+                        `${values[3] ? 1 : 0} ${sweep ? 1 : 0} ${pointString(p)}`;
+                }
+
+                x = end.x;
+                y = end.y;
+                previousCubicControl = null;
+                previousQuadraticControl = null;
+                previousCommand = "A";
+                break;
+            }
+        }
+
+        output.push(segment);
+    }
+
+    return output.join(" ");
+}
+
+// --------------------------------------------------
+// CENTERING
+// --------------------------------------------------
+
+function getCenterOffset(elements, coordinateRoot) {
+    const mode = document.getElementById("centerMode").value;
+
+    if (mode === "none") {
+        return { dx: 0, dy: 0 };
+    }
+
+    let box;
+
+    if (mode === "drawing") {
+        box = getCombinedBounds(elements, coordinateRoot);
+    } else {
+        const index = Number(
+            document.getElementById("centerPath").value
+        );
+
+        if (!elements[index]) {
+            throw new Error("Select a valid center path.");
+        }
+
+        box = getElementBounds(elements[index], coordinateRoot);
+
+        if (!box) {
+            throw new Error("Couldn't measure the selected path.");
+        }
+    }
+
+    return {
+        dx: -(box.x + box.width / 2),
+        dy: -(box.y + box.height / 2)
+    };
+}
+
+// --------------------------------------------------
+// MAIN CONVERSION
+// --------------------------------------------------
+
+function convertSVG() {
+    let measurement;
+
+    try {
+        measurement = createMeasurementSVG();
+
+        const elements = measurement.elements;
+
+        if (!elements.length) {
+            throw new Error("No supported SVG shapes found.");
+        }
+
+        const variable =
+            document.getElementById("variableName").value.trim();
+
+        if (!/^[A-Za-z_$][\w$]*$/.test(variable)) {
+            throw new Error("Invalid JavaScript variable name.");
+        }
+
+        const includeStyle =
+            document.getElementById("includeStyle").checked;
+
+        const includeWidth =
+            document.getElementById("includeWidth").checked;
+
+        const { dx, dy } = getCenterOffset(
+            elements,
+            measurement.coordinateRoot
+        );
+
+        const paths = [];
+
+        for (const el of elements) {
+            const sourceD = shapeToPath(el);
+
+            if (sourceD === null || !sourceD.trim()) continue;
+
+            // Bake the element's full parent-group transform into its path
+            // coordinates. No separate transform property is needed.
+            const matrix = getElementMatrix(el, measurement.coordinateRoot);
+            matrix[4] += dx;
+            matrix[5] += dy;
+
+            const d = transformPathData(sourceD, matrix);
+            const parts = [
+                `d: ${JSON.stringify(d)}`
+            ];
+
+            if (includeStyle) {
+                const fill = colorToHex(getStyle(el, "fill", "black"));
+                const stroke = colorToHex(getStyle(el, "stroke", "none"));
+
+                parts.push(`fill: ${JSON.stringify(fill)}`);
+                parts.push(`stroke: ${JSON.stringify(stroke)}`);
+            }
+
+            if (includeWidth) {
+                const width = number(getStyle(el, "stroke-width", "1"));
+                const scale = Math.sqrt(Math.abs(
+                    matrix[0] * matrix[3] - matrix[1] * matrix[2]
+                ));
+                parts.push(`width: ${formatNumber(width * scale)}`);
+            }
+
+            paths.push(
+                "        { " + parts.join(", ") + " }"
+            );
+        }
+
+        output.value =
+`const ${variable} = [
+${paths.join(",\n")}
+    ];`;
+
+        const mode =
+            document.getElementById("centerMode").value;
+
+        const centerMessage = {
+            none: "Original coordinates preserved.",
+            drawing: "Drawing centered on origin.",
+            path: "Drawing centered using selected path."
+        }[mode];
+
+        status.textContent =
+            `Converted ${paths.length} paths. ${centerMessage}`;
+
+    } catch (err) {
+        status.textContent = "Error: " + err.message;
+    } finally {
+        if (measurement) measurement.clone.remove();
+    }
+}
+
+// --------------------------------------------------
+// UPLOAD, PREVIEW, COPY AND CLEAR
+// --------------------------------------------------
+
+function loadPreview() {
+    try {
+        parseSVG();
+        refreshCenterOptions();
+        updatePreviews();
+
+        status.textContent = "SVG preview loaded.";
+    } catch (err) {
+        status.textContent = err.message;
+    }
+}
+
+document.getElementById("fileInput").addEventListener("change", async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    svgInput.value = await file.text();
+    loadPreview();
+
+    status.textContent = "Loaded " + file.name;
+});
+
+async function copyOutput() {
+    if (!output.value) {
+        status.textContent = "Nothing to copy.";
+        return;
+    }
+
+    try {
+        await navigator.clipboard.writeText(output.value);
+        status.textContent = "Copied to clipboard!";
+    } catch {
+        output.focus();
+        output.select();
+        document.execCommand("copy");
+        status.textContent = "Copied!";
+    }
+}
+
+function clearAll() {
+    svgInput.value = "";
+    output.value = "";
+
+    document.getElementById("preview").innerHTML =
+        '<div class="preview-placeholder">SVG preview will appear here.</div>';
+
+    document.getElementById("selectedPreview").innerHTML =
+        '<div class="preview-placeholder">Select a path to see its preview.</div>';
+
+    document.getElementById("centerPath").replaceChildren();
+    document.getElementById("centerMode").value = "none";
+
+    document.getElementById("pathSelectRow").classList.add("hidden");
+
+    document.getElementById("pathInfo").textContent = "";
+    document.getElementById("previewInfo").textContent = "";
+
+    document.getElementById("fileInput").value = "";
+
+    status.textContent = "Cleared.";
+}
+</script>
+</body>
+</html>
